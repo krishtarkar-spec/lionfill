@@ -1,0 +1,468 @@
+import { loadResume } from './parser.js';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Questions whose answers are never saved (IDs, bank details, passwords, date of birth)
+const SENSITIVE = /social security|\bssn\b|social insurance|\bsin\b number|date of birth|\bdob\b|birth ?date|bank|routing|account number|credit card|card number|\bcvv\b|passport|driver.?s? licen[cs]e|\bitin\b|tax id|taxpayer|\btin\b|national id|password|passcode|\bpin\b|security question|maiden name/i;
+const send = (m) => chrome.runtime.sendMessage(m).catch((e) => ({ error: e.message }));
+
+let base = null;      // the one Base Resume
+let active = null;    // resume used for this job (Base unless one was dropped for this job)
+let sessionKey = null;
+let page = null;      // what the site page told us: {kind,title,company,step,url,board}
+let ctx = {};         // what background knows about this tab: {source,title,company}
+let settings = {};
+let pageKey = '';     // url + step, to tell a real new page from fields appearing
+let filledKey = '';   // the page we last autofilled
+let busy = false;
+
+// ---------- Start ----------
+const TOKEN = new URLSearchParams(location.hash.slice(1)).get('t') || '';
+let verified = false;
+async function init() {
+  // Only work when Lionfill itself opened this panel (a website could try to load it secretly)
+  const v = await send({ type: 'panelVerify', token: TOKEN });
+  if (!v || !v.ok) {
+    document.body.innerHTML = '<p style="padding:16px;font:14px system-ui;color:#6b7280">This panel only works when Lionfill opens it.</p>';
+    return;
+  }
+  verified = true;
+  history.replaceState(null, '', location.pathname);
+  const { account } = await chrome.storage.local.get('account');
+  if (!account || !account.agreedAt) {
+    document.body.innerHTML = `<div style="padding:22px 18px;font:14px/1.5 system-ui,sans-serif;color:#1d2433"><b style="font-size:16px"><span style="color:#F34E01">Lion</span>fill</b>
+      <p style="margin:12px 0">Finish setting up Lionfill to start filling applications. It takes a few seconds.</p>
+      <button id="finish" style="width:100%;padding:11px;border:0;border-radius:10px;background:#F34E01;color:#fff;font:600 14px system-ui;cursor:pointer">Finish setup</button></div>`;
+    document.getElementById('finish').onclick = () => send({ type: 'openInfo', section: 'welcome' });
+    return;
+  }
+  const tabId = await send({ type: 'tabId' });
+  sessionKey = 'active_' + (tabId ?? 'x');
+  const st = await chrome.storage.local.get(['baseResume', 'settings']);
+  base = st.baseResume || null;
+  settings = st.settings || {};
+  $('auto').checked = !!settings.autoFillPages;
+  const sess = (await chrome.storage.session.get(sessionKey).catch(() => ({})))[sessionKey];
+  active = sess || (base ? { ...base, isBase: true } : null);
+  renderResume();
+  ctx = (await send({ type: 'jobContext' })) || {};
+  renderJob();
+  const sv = await send({ type: 'savedState' });
+  if (sv && !sv.error) showSaved(sv);
+  parent.postMessage({ ja: 'ready' }, '*');
+  const pend = await send({ type: 'pendingApply' });
+  if (pend && !pend.error) showAsk(pend);
+}
+
+// ---------- Job card ----------
+function renderJob() {
+  const title = ctx.title || page?.title || '';
+  const company = ctx.company || page?.company || '';
+  $('jtitle').textContent = title || (page?.kind === 'application' ? 'Job application' : 'This page');
+  $('jco').textContent = company;
+  $('jlogo').textContent = (company || title || '?').trim()[0] || '?';
+  const src = ctx.source || page?.board || '';
+  $('jsrc').innerHTML = `Found on: <b>${esc(src || 'Company site')}</b>`;
+  $('jsrc').className = 's src';
+  renderState();
+}
+
+function renderState() {
+  const st = $('state');
+  const posting = page?.kind === 'posting';
+  const noResume = !active;
+  ['fill', 'fillnext'].forEach((id) => { $(id).disabled = busy || posting || noResume; });
+  $('next').disabled = busy || posting;
+  if (posting) {
+    st.hidden = false;
+    st.textContent = 'Job posting detected. Click Apply on the site and I\'ll fill the application.';
+  } else if (noResume) {
+    st.hidden = false;
+    st.textContent = 'Drop your Base Resume above to start.';
+  } else if (page?.kind === 'application' && filledKey && filledKey !== pageKey) {
+    st.hidden = false;
+    st.textContent = 'New page: not filled yet.';
+  } else st.hidden = true;
+}
+
+// ---------- Resume card ----------
+function summary(p) {
+  if (!p) return '';
+  const n = (x, w) => `${x} ${w}${x === 1 ? '' : 's'}`;
+  return [n(p.experience.length, 'job'), n(p.education.length, 'school'), n(p.skills.length, 'skill')].join(' · ');
+}
+
+function renderResume() {
+  const b = $('rbadge');
+  if (!active) {
+    $('rname').textContent = 'No resume yet';
+    $('rsum').textContent = 'Drop your Base Resume below to get started.';
+    b.hidden = true;
+    $('rlinks').innerHTML = '';
+    renderState();
+    return;
+  }
+  $('rname').textContent = active.name;
+  b.hidden = false;
+  b.textContent = active.isBase ? 'Base' : 'This job only';
+  b.className = 'badge' + (active.isBase ? '' : ' new');
+  $('rsum').textContent = summary(active.parsed) + ((active.parsed.warnings || []).length ? ' · ' + active.parsed.warnings.join(' · ') : '');
+  const links = [];
+  if (!active.isBase && base) links.push('<a id="useBase">Use Base instead</a>');
+  if (!active.isBase) links.push('<a id="makeBase">Make this my Base</a>');
+  $('rlinks').innerHTML = links.join('');
+  if ($('useBase')) $('useBase').onclick = async () => { active = { ...base, isBase: true }; await chrome.storage.session.remove(sessionKey); renderResume(); };
+  if ($('makeBase')) $('makeBase').onclick = async () => {
+    const { isBase, ...r } = active;
+    base = r;
+    await chrome.storage.local.set({ baseResume: r });
+    active = { ...r, isBase: true };
+    await chrome.storage.session.remove(sessionKey);
+    renderResume();
+  };
+  renderState();
+}
+
+async function takeFile(file) {
+  $('err').textContent = '';
+  if (!file) return;
+  $('rsum').textContent = 'Reading ' + file.name + '…';
+  try {
+    const r = await loadResume(file);
+    if (!base) {
+      base = r;
+      await chrome.storage.local.set({ baseResume: r });
+      active = { ...r, isBase: true };
+    } else {
+      // A dropped resume is for this job only; the Base stays as it is
+      active = { ...r, isBase: false };
+      await chrome.storage.session.set({ [sessionKey]: active }).catch(() => {});
+    }
+  } catch (e) {
+    $('err').textContent = "Couldn't read that file: " + e.message;
+  }
+  renderResume();
+}
+
+['dragenter', 'dragover'].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); $('drop').classList.add('over'); }));
+['dragleave', 'drop'].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); if (t === 'drop' || !e.relatedTarget) $('drop').classList.remove('over'); }));
+document.addEventListener('drop', (e) => takeFile(e.dataTransfer?.files?.[0]));
+$('drop').onclick = () => $('file').click();
+$('file').onchange = (e) => takeFile(e.target.files[0]);
+
+// ---------- Autofill, checklist, inline fixes ----------
+const updatedMsg = (err) => /context invalidated|receiving end/i.test(err || '') ? 'The extension was just updated. Refresh this page (F5) and try again.' : (err || 'Something went wrong');
+
+function setBusy(on, label) {
+  busy = on;
+  $('fill').textContent = on ? (label || 'Filling…') : (filledKey && filledKey === pageKey ? 'Autofill again' : 'Autofill this page');
+  renderState();
+}
+
+async function autofill() {
+  if (!active || busy) return null;
+  openSec = ''; openBlk = '';
+  setBusy(true);
+  $('result').innerHTML = '<div class="empty">Working through the page. Workday skills take a second each.</div>';
+  const { isBase, ...resume } = active;
+  const r = await send({ type: 'fillAll', resume });
+  filledKey = pageKey;
+  setBusy(false);
+  if (!r || r.error) { $('result').innerHTML = `<div class="err">${esc(updatedMsg(r?.error))}</div>`; return null; }
+  renderResult(r);
+  // Some sites finish updating a moment later (tags, dropdowns): check again
+  setTimeout(() => { if (!busy) refresh(); }, 1500);
+  return r;
+}
+
+let lastNotes = [];
+let openSec = '', openBlk = '';
+function renderResult(r) {
+  if (r.notes) lastNotes = r.notes;
+  const list = r.checklist || [];
+  const req = r.required || { total: 0, done: 0 };
+  const done = list.filter((c) => c.ok).length;
+  const pct = list.length ? Math.round((done / list.length) * 100) : 100;
+  // Fixed sections, in the order this form uses: a section goes where most of its fields are, and its
+  // fields follow the page. Sections the form doesn't have stay hidden. One open at a time.
+  const ORDER = ['Personal Info', 'Work History', 'Education', 'Skills', 'Application Questions', 'Voluntary Disclosures'];
+  const groups = new Map();
+  list.forEach((c) => { const g = ORDER.includes(c.group) ? c.group : 'Application Questions'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(c); });
+  const mid = (its) => { const ys = its.map((c) => c.y || 0).sort((a, b) => a - b); return ys[Math.floor(ys.length / 2)]; };
+  const hasY = list.some((c) => c.y);
+  const names = [...groups.keys()].sort((a, b) => (hasY ? mid(groups.get(a)) - mid(groups.get(b)) : 0) || ORDER.indexOf(a) - ORDER.indexOf(b));
+  const need = (c) => !c.ok && c.required;
+  const status = (items) => { const n = items.filter(need).length; return n ? `<span class="st w">${n} need${n === 1 ? 's' : ''} you</span>` : `<span class="st">Done</span>`; };
+  // What's open: keep what the person opened; otherwise the first part (and job) that needs them
+  if (!openSec || !groups.has(openSec)) { openSec = names.find((n) => groups.get(n).some(need)) || ''; openBlk = ''; }
+  const html = names.map((name) => {
+    const items = groups.get(name);
+    const blocks = new Map();
+    const loose = [];
+    for (const c of items) { if (c.sub) { if (!blocks.has(c.sub)) blocks.set(c.sub, []); blocks.get(c.sub).push(c); } else loose.push(c); }
+    if (name === openSec && (!openBlk || !blocks.has(openBlk))) openBlk = [...blocks.keys()].find((k) => blocks.get(k).some(need)) || '';
+    const blkHtml = [...blocks].map(([sub, its]) => {
+      const [t, ...rest] = sub.split(' · ');
+      return `<div class="blk${name === openSec && sub === openBlk ? ' open' : ''}" data-blk="${esc(sub)}"><div class="bh"><div class="tt"><b>${esc(t)}</b>${rest.length ? `<span>${esc(rest.join(' · '))}</span>` : ''}</div>${status(its)}<span class="ch">▸</span></div>
+        <ul class="items bd">${its.map((c) => itemHtml(c)).join('')}</ul></div>`;
+    }).join('');
+    return `<div class="cg${name === openSec ? ' open' : ''}" data-sec="${esc(name)}"><div class="sh"><i class="dot ${items.some(need) ? 'warn' : 'good'}"></i><b>${esc(name)}</b>${status(items)}<span class="ch">▸</span></div>
+      <div class="bd"><div class="list">${loose.length ? `<ul class="items">${loose.map((c) => itemHtml(c)).join('')}</ul>` : ''}${blkHtml}</div><button class="again" data-again="${esc(name)}">Fill again</button></div></div>`;
+  }).join('');
+  const needAll = list.filter(need).length;
+  $('result').innerHTML = `
+    <div class="sum"><span>${done}/${list.length} fields filled</span><small>${needAll ? `<em>${needAll} need${needAll === 1 ? 's' : ''} you</em>` : 'All required fields done'}</small></div>
+    <div class="prog"><i style="width:${pct}%"></i></div>
+    ${html || '<div class="empty">No form fields found on this page.</div>'}
+    ${lastNotes.length ? `<div class="lab">NOTES</div><ul class="notes">${lastNotes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+    <div class="empty">Check the page, then click Next or Submit yourself.</div>`;
+  wireFixes(list);
+  $('result').querySelectorAll('[data-again]').forEach((b) => { b.onclick = () => fillSection(b.dataset.again, b); });
+  $('result').querySelectorAll('.sh').forEach((h) => { h.onclick = () => {
+    const box = h.parentElement, was = box.classList.contains('open');
+    $('result').querySelectorAll('.cg').forEach((x) => x.classList.remove('open'));
+    if (!was) box.classList.add('open');
+    openSec = was ? '' : box.dataset.sec; openBlk = '';
+    box.querySelectorAll('.blk').forEach((x) => x.classList.remove('open'));
+  }; });
+  $('result').querySelectorAll('.bh').forEach((h) => { h.onclick = () => {
+    const box = h.parentElement, was = box.classList.contains('open');
+    box.parentElement.querySelectorAll(':scope > .blk').forEach((x) => x.classList.remove('open'));
+    if (!was) box.classList.add('open');
+    openBlk = was ? '' : box.dataset.blk;
+  }; });
+}
+
+function itemHtml(c) {
+  const mk = c.ok ? '<i class="mk ok">✓</i>' : c.required ? '<i class="mk need"></i>' : '<i class="mk opt"></i>';
+  const tag = !c.ok && !c.required ? '<span class="rq">optional</span>' : '';
+  const head = `<div class="line">${mk}<span data-go="${esc(c.fid)}" title="Show on page">${esc(c.label)}</span>${tag}${!c.ok && !c.required && c.kind !== 'file' ? '<button class="addit" data-open>Add</button>' : ''}</div>`;
+  if (c.ok) return `<li class="ok">${head}</li>`;
+  let ctl;
+  if (c.kind === 'file') return `<li class="no">${head}<div class="fix"><div class="hint">Attach this file on the page yourself.</div></div></li>`;
+  if (c.kind === 'tags') return `<li class="no${c.required ? '' : ' optional'}" data-fid="${esc(c.fid)}">${head}<div class="fix"${c.required ? '' : ' hidden'}><div class="hint">Type them, separated by commas:</div><input type="text" data-v>
+    <div class="bt"><button data-apply>Fill</button></div><div class="msg" data-msg></div></div></li>`;
+  if (c.options && c.options.length) {
+    ctl = `<div class="hint">Pick from this site's options:</div><select data-v><option value="">Select one</option>${c.options.map((o) => `<option>${esc(o)}</option>`).join('')}</select>`;
+  } else if (c.kind === 'textarea') {
+    ctl = '<div class="hint">Type your answer:</div><textarea data-v rows="3"></textarea>';
+  } else {
+    ctl = `<div class="hint">${c.kind === 'date' ? 'Type the date (MM/YYYY):' : c.kind === 'search' ? 'Type what to search for:' : 'Type your answer:'}</div><input type="text" data-v>`;
+  }
+  const canSave = c.kind !== 'date' && c.kind !== 'file' && !SENSITIVE.test((c.question || '') + ' ' + c.label);
+  return `<li class="no${c.required ? '' : ' optional'}" data-fid="${esc(c.fid)}">${head}<div class="fix"${c.required ? '' : ' hidden'}>${ctl}
+    <div class="bt">${canSave ? '<label class="bt"><input type="checkbox" data-save checked> Save for next time</label>' : ''}<button data-apply>Fill</button></div>
+    <div class="msg" data-msg></div></div></li>`;
+}
+
+function wireFixes(list) {
+  const byId = new Map(list.map((c) => [c.fid, c]));
+  $('result').querySelectorAll('li[data-fid]').forEach((li) => {
+    const c = byId.get(li.dataset.fid);
+    li.querySelector('[data-apply]').onclick = async (e) => {
+      const btn = e.currentTarget;
+      const value = li.querySelector('[data-v]').value.trim();
+      if (!value) return;
+      btn.disabled = true; btn.textContent = '…';
+      const save = !!li.querySelector('[data-save]')?.checked;
+      const r = await send({ type: 'fixField', fid: c.fid, value, save, question: c.question || c.label });
+      if (!r?.ok) { btn.disabled = false; btn.textContent = 'Fill'; li.querySelector('[data-msg]').textContent = "Couldn't fill it. Try a different answer or fill it on the page."; return; }
+      refresh();
+    };
+  });
+  $('result').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => { const f = b.closest('li').querySelector('.fix'); f.hidden = !f.hidden; b.textContent = f.hidden ? 'Add' : 'Close'; if (!f.hidden) f.querySelector('[data-v]')?.focus(); }; });
+  $('result').querySelectorAll('[data-go]').forEach((s) => { s.onclick = () => parent.postMessage({ ja: 'scrollTo', fid: s.dataset.go }, '*'); });
+}
+
+// "Fill again" on one section: fills its empty fields and corrects wrong ones, nothing else on the page
+async function fillSection(name, btn) {
+  if (!active || busy) return;
+  busy = true; renderState();
+  btn.disabled = true; btn.textContent = 'Filling…';
+  const { isBase, ...resume } = active;
+  const r = await send({ type: 'fillAll', resume, only: name });
+  busy = false; renderState();
+  if (!r || r.error) { btn.disabled = false; btn.textContent = 'Fill again'; toast(updatedMsg(r?.error)); return; }
+  openSec = name;
+  renderResult(r);
+  setTimeout(() => { if (!busy) refresh(); }, 1500);
+}
+
+async function refresh() {
+  if (savedNow) return;
+  const r = await send({ type: 'checkAll' });
+  if (r && !r.error) renderResult(r);
+}
+
+// ---------- Next page ----------
+async function nextPage() {
+  const r = await send({ type: 'nextPage' });
+  if (r?.final) toast('This is the last page. Review everything and click Submit yourself.');
+  else if (r?.none || r?.error) toast("I couldn't find a Next button on this page.");
+  return r;
+}
+
+async function fillAndNext() {
+  const r = await autofill();
+  if (!r) return;
+  const missing = (r.checklist || []).filter((c) => !c.ok && c.required).length;
+  if (missing) { toast(`${missing} required field${missing === 1 ? '' : 's'} still need you. Fix ${missing === 1 ? 'it' : 'them'} below, then click Next page.`); return; }
+  await nextPage();
+}
+
+let toastTimer = null;
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 7000);
+}
+
+$('fill').onclick = autofill;
+$('fillnext').onclick = fillAndNext;
+$('next').onclick = nextPage;
+$('auto').onchange = async () => {
+  const { settings: s = {} } = await chrome.storage.local.get('settings');
+  settings = { ...s, autoFillPages: $('auto').checked };
+  await chrome.storage.local.set({ settings });
+};
+
+// ---------- Save answers the person typed themselves ----------
+async function learnPage() {
+  const btn = $('learn');
+  btn.disabled = true;
+  btn.textContent = 'Looking for new answers…';
+  const found = await send({ type: 'learnAll', parsed: active?.parsed || null });
+  if (Array.isArray(found)) for (let i = found.length - 1; i >= 0; i--) if (SENSITIVE.test(found[i].q)) found.splice(i, 1);
+  btn.disabled = false;
+  btn.textContent = 'Save answers I typed on this page';
+  const box = $('learned');
+  if (!Array.isArray(found) || !found.length) {
+    box.innerHTML = '<div class="empty">No new answers here. Answer the questions it missed on the page first, then press this again.</div>';
+    return;
+  }
+  box.innerHTML = `<div class="lab">${found.length} NEW ANSWER${found.length === 1 ? '' : 'S'}: TICK WHAT TO KEEP</div>` +
+    found.map((f, i) => `<div class="qa-new"><input type="checkbox" checked data-i="${i}"><div class="q">${esc(f.q)}</div><input type="text" data-a="${i}" value="${esc(f.a)}"></div>`).join('') +
+    '<button class="save-new" id="saveNew">Save for next time</button>';
+  box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  $('saveNew').onclick = async () => {
+    const { custom = [] } = await chrome.storage.local.get('custom');
+    const byQ = new Map(custom.map((c) => [c.q.toLowerCase().trim(), c]));
+    let n = 0;
+    found.forEach((f, i) => {
+      if (!box.querySelector(`[data-i="${i}"]`).checked) return;
+      const a = box.querySelector(`[data-a="${i}"]`).value.trim();
+      if (!a) return;
+      byQ.set(f.q.toLowerCase().trim(), { q: f.q, a, learned: true });
+      n++;
+    });
+    await chrome.storage.local.set({ custom: [...byQ.values()] });
+    box.innerHTML = `<div class="empty">✅ Saved ${n} answer${n === 1 ? '' : 's'}. You can edit them in Autofill information.</div>`;
+  };
+}
+$('learn').onclick = learnPage;
+
+// ---------- "Did you apply to this role?" ----------
+let justSaved = false;
+function showAsk(dr) {
+  if (!dr) return;
+  const box = $('ask');
+  box.className = 'askc';
+  box.hidden = false;
+  box.innerHTML = `<h4>Did you apply to this role?</h4>
+    <label for="askR">Role</label><input id="askR">
+    <label for="askC">Company</label><input id="askC">
+    <div class="meta">Found on: <b>${esc(dr.source || 'Company site')}</b> · Resume: ${esc(dr.resume || '')}<span class="tg${dr.resumeKind === 'tailored' ? ' t' : ''}">${dr.resumeKind === 'tailored' ? 'Tailored' : 'Base'}</span></div>
+    <div class="row"><button class="yes" id="askYes">Yes, save it</button><button class="no" id="askNo">No</button></div>`;
+  $('askR').value = dr.title || '';
+  $('askC').value = dr.company || '';
+  box.scrollIntoView({ block: 'nearest' });
+  $('askYes').onclick = async () => {
+    justSaved = true;
+    const e = await send({ type: 'answerApply', yes: true, title: $('askR').value, company: $('askC').value });
+    box.hidden = true;
+    const sv = await send({ type: 'savedState' });
+    if (sv && !sv.error) showSaved(sv);
+    else if (e && !e.error) showSaved({ title: e.title, company: e.company, date: e.date, resume: e.resume, resumeKind: e.resumeKind });
+  };
+  $('askNo').onclick = async () => { await send({ type: 'answerApply', yes: false }); box.hidden = true; };
+}
+
+// ---------- After saving: only the resume used and "Application submitted" ----------
+let savedNow = null;   // what was saved from this tab
+let savedPage = '';    // the page we were on when it was saved
+function showSaved(sv) {
+  savedNow = sv;
+  savedPage = (page?.url || '').split('#')[0];
+  const d = sv.date ? new Date(sv.date) : new Date();
+  const when = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const what = [sv.title, sv.company, when].filter(Boolean).map(esc).join(' · ');
+  const tailored = sv.resumeKind === 'tailored';
+  $('savedView').innerHTML = `<div class="lab">${tailored ? 'RESUME USED' : 'BASE RESUME'}</div>
+    <div class="box"><div class="res"><b>${esc(sv.resume || base?.name || 'Your resume')}</b><span class="badge${tailored ? ' new' : ''}">${tailored ? 'Tailored' : 'Base'}</span></div></div>
+    <div class="done"><i class="ok">✓</i><div><b>Application submitted</b><div class="s">${what}</div><a id="viewApps">View in Applications</a></div></div>`;
+  $('savedView').hidden = false;
+  document.querySelector('main').classList.add('saved');
+  $('viewApps').onclick = () => send({ type: 'openInfo', section: 'apps' });
+}
+async function clearSaved() {
+  if (!savedNow) return;
+  savedNow = null; savedPage = '';
+  await send({ type: 'clearSaved' });
+  $('savedView').hidden = true;
+  $('savedView').innerHTML = '';
+  document.querySelector('main').classList.remove('saved');
+  $('ask').hidden = true;
+  filledKey = '';
+  $('fill').textContent = 'Autofill this page';
+  $('result').innerHTML = '<div class="empty">Click Autofill to fill this page. A checklist of every field will show here.</div>';
+}
+
+// ---------- Header / footer ----------
+$('min').onclick = () => parent.postMessage({ ja: 'minimize' }, '*');
+const openInfo = () => send({ type: 'openInfo' });
+$('info').onclick = openInfo;
+$('info2').onclick = openInfo;
+
+// ---------- Messages from the page ----------
+window.addEventListener('message', async (e) => {
+  if (e.source !== parent || !verified) return;
+  const d = e.data || {};
+  if (d.t !== TOKEN) return;
+  if (d.ja === 'autofill') autofill();
+  if (d.ja === 'ask') { if (!savedNow) showAsk(d.draft); }
+  if (d.ja === 'saved') showSaved(d.saved);
+  if (d.ja === 'page') {
+    page = d.info || {};
+    ctx = (await send({ type: 'jobContext' })) || {};
+    const key = (page.url || '').split('#')[0] + '|' + (page.step || '');
+    const isNew = key !== pageKey;
+    pageKey = key;
+    // A new application (a different form) on this tab: back to the normal panel
+    if (savedNow && isNew && page.kind === 'application' && (page.url || '').split('#')[0] !== savedPage && (page.url || '').split('#')[0] !== (savedNow.url || '').split('#')[0]) await clearSaved();
+    if (savedNow && !savedPage) savedPage = (page.url || '').split('#')[0];
+    renderJob();
+    if (isNew && page.kind === 'application' && filledKey) {
+      $('fill').textContent = 'Autofill this page';
+      if (settings.autoFillPages) autofill();
+      else $('result').innerHTML = '<div class="empty">New page. Click Autofill to fill it.</div>';
+    }
+  }
+});
+
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area !== 'local') return;
+  if (ch.baseResume) {
+    base = ch.baseResume.newValue || null;
+    if (!active || active.isBase) active = base ? { ...base, isBase: true } : null;
+    renderResume();
+  }
+  if (ch.settings) { settings = ch.settings.newValue || {}; $('auto').checked = !!settings.autoFillPages; }
+  if (ch.applications) {
+    const n = ch.applications.newValue || [], o = ch.applications.oldValue || [];
+    if (n.length > o.length && !justSaved && !savedNow) toast(`✅ Saved to your applications: ${n[0].title || 'this job'}${n[0].company ? ' at ' + n[0].company : ''}.`);
+  }
+});
+
+init();

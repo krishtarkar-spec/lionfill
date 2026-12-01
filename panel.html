@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon48.png" alt="">
+    <b><span>Lion</span>fill</b>
+    <button class="ib" id="info" title="Your autofill information" aria-label="Your autofill information">☰</button>
+    <button class="ib" id="min" title="Collapse" aria-label="Collapse panel">→</button>
+  </header>
+  <main>
+    <div id="savedView" hidden></div>
+    <div class="box" id="jobBox">
+      <div class="job">
+        <div class="logo" id="jlogo">?</div>
+        <div>
+          <div class="t" id="jtitle">Looking at this page…</div>
+          <div class="s" id="jco"></div>
+          <div class="s" id="jsrc"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="lab">RESUME IN USE</div>
+    <div class="box">
+      <div class="res"><b id="rname">No resume yet</b><span class="badge" id="rbadge" hidden></span></div>
+      <div class="s" id="rsum">Drop your Base Resume below to get started.</div>
+      <div class="links" id="rlinks"></div>
+      <button class="drop" id="drop">Drop a resume here to use it for this job<br><small>or click to browse (PDF or .docx)</small></button>
+      <input type="file" id="file" accept=".pdf,.docx" hidden>
+      <div class="err" id="err"></div>
+    </div>
+
+    <div id="ask" class="askc" hidden></div>
+    <div id="state" class="state" hidden></div>
+    <button class="go" id="fill">Autofill this page</button>
+    <div class="row2">
+      <button class="sec" id="fillnext">Autofill + Next</button>
+      <button class="sec" id="next">Next page →</button>
+    </div>
+    <label class="tog"><input type="checkbox" id="auto"> Autofill each new page automatically</label>
+    <div id="toast" class="toast" hidden></div>
+    <div id="result"><div class="empty">Click Autofill to fill this page. A checklist of every field will show here.</div></div>
+    <button class="learn" id="learn">Save answers I typed on this page</button>
+    <div id="learned"></div>
+  </main>
+  <footer>
+    <span>You review &amp; submit. Nothing is sent for you.</span>
+    <a id="info2">Autofill information</a>
+  </footer>
+  <script src="lib/mammoth.browser.min.js"></script>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Lionfill · Your autofill information</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="options.css">
+</head>
+<body>
+<div class="win">
+  <div class="wh">
+    <img src="icons/icon48.png" alt="" width="30" height="30">
+    <b><span class="brand">Lion</span>fill · Your autofill information</b>
+    <span id="saved" class="saved"></span>
+    <button class="primary" id="save">Save</button>
+  </div>
+  <div class="wb">
+    <nav class="wnav" id="wnav"></nav>
+    <section class="wpane" id="wpane">
+      <div data-pane="welcome"><div class="welcome" id="welcome"></div></div>
+      <div data-pane="home"><div class="emptyst"><img src="icons/icon128.png" alt=""><p>Pick a section on the left.</p></div></div>
+      <div data-pane="resume">
+        <h3>Base Resume</h3>
+        <p class="hint">Used on every application unless you drop a different resume onto the panel for one job. Only one Base at a time.</p>
+        <div class="drop" id="drop"><b>Drop your Base Resume here</b> or click to choose (PDF or .docx)<input type="file" id="file" accept=".pdf,.docx" hidden></div>
+        <div id="parsed" class="parsed"></div>
+        <label class="check" style="margin-top:14px"><input type="checkbox" id="sync"> Update Work Experience, Education and Skills automatically when I set a new Base Resume</label>
+        <div class="lab2" style="margin-top:22px">PREVIOUS BASE RESUMES</div>
+        <ul class="prev" id="prevBase"></ul>
+      </div>
+      <div data-pane="personal"><h3>Personal</h3><p class="hint">Filled exactly as written. Name, email, phone and links come from your resume if left empty.</p><div class="g2" id="g-personal"></div></div>
+      <div data-pane="work"><h3>Work Experience</h3><p class="hint">These bullets replace the job descriptions on applications, matched by company name. Edit them here or drop a new Base Resume.</p><div id="work"></div><button class="addb" id="addJob">+ Add job</button></div>
+      <div data-pane="edu"><h3>Education</h3><div id="edu"></div><button class="addb" id="addEdu">+ Add school</button></div>
+      <div data-pane="skills"><h3>Skills</h3><p class="hint">Every skill on your resume is added here automatically. Want to add more? Type it below. Click a skill to remove it.</p><div class="skills" id="skills"></div>
+        <div class="addrow"><input type="text" id="newSkill" placeholder="Add a skill"><button class="addb" id="addSkill">Add</button></div></div>
+      <div data-pane="eeo"><h3>Equal Employment</h3><p class="hint">Optional. The closest option on each site is picked.</p><div class="g2" id="g-eeo"></div></div>
+      <div data-pane="prefs"><h3>Preferences</h3>
+        <div style="max-width:420px;margin-bottom:6px"><label class="l" for="workStatus">Work status in the US</label>
+          <select id="workStatus"><option value="">—</option><option value="citizen">US citizen</option><option value="gc">Green card holder</option><option value="visa">On a visa (F-1, OPT, H-1B and so on)</option></select>
+          <p class="hint" style="margin-top:4px">Sets your answers to citizenship, permanent residence and sponsorship questions.</p></div>
+        <div class="g2" id="g-prefs"></div></div>
+      <div data-pane="answers"><h3>Saved answers</h3><p class="hint">If a question contains the words on the left, it gets the answer on the right. Answers you save from the panel show up here too. Social Security numbers, date of birth, bank details and passwords are never saved.</p>
+        <div id="qas"></div><button class="addb" id="addqa">+ Add answer</button></div>
+      <div data-pane="apps"><h3>Applications</h3><p class="hint">Saved when you submit an application. Applied somewhere Lionfill didn't see? Add it with + Add application. Change the status as you hear back. Click a role or company to fix it.</p>
+        <div class="chips" id="chips"></div>
+        <div class="tools">
+          <input type="search" id="aq" placeholder="Search company or role" aria-label="Search company or role">
+          <select id="fBoard" aria-label="Filter by job board"></select>
+          <select id="fStatus" aria-label="Filter by status"></select>
+          <select id="fRes" aria-label="Filter by resume"></select>
+          <button class="addb" id="csv">Export CSV</button>
+          <button class="addb plus" id="addApp" title="Add an application yourself">+ Add application</button>
+        </div>
+        <div class="count" id="appCount"></div>
+        <div class="tablewrap"><table id="apps"><thead><tr id="appHead"></tr></thead><tbody></tbody></table></div></div>
+      <div data-pane="settings"><h3>Settings</h3>
+        <div class="lab2">AFTER YOU CLICK SUBMIT ON AN APPLICATION</div>
+        <label class="opt"><input type="radio" name="saveMode" value="ask"><span><b>Ask me</b><small>Show "Did you apply to this role?" and save only when I click Yes. I can fix the role and company first.</small></span></label>
+        <label class="opt"><input type="radio" name="saveMode" value="auto"><span><b>Save automatically</b><small>Save it as soon as I click Submit.</small></span></label>
+        <div class="lab2" style="margin-top:18px">PANEL</div>
+        <label class="check"><input type="checkbox" id="autoOpen"> Open the panel automatically on job postings and applications</label>
+        <label class="check"><input type="checkbox" id="autoFillPages"> Autofill each new page automatically (otherwise the panel asks)</label>
+        <label class="check"><input type="checkbox" id="replaceDesc"> Always replace job descriptions with the bullets from the resume I'm using</label>
+        <label class="check"><input type="checkbox" id="overwrite"> Overwrite fields that already have something in them</label>
+        <div class="lab2" style="margin-top:16px">Hidden on these sites</div>
+        <div id="hiddenSites" class="hint">None.</div>
+        <div class="lab2" style="margin-top:22px">YOUR LIONFILL DETAILS</div>
+        <div class="gbox" id="accBox"></div>
+        <div class="lab2" style="margin-top:22px">BACK UP WITH GOOGLE</div>
+        <div id="gBox" class="gbox"></div>
+        <div class="lab2" style="margin-top:22px">YOUR DATA</div>
+        <p class="hint" style="margin:4px 0 8px">Export saves everything (resumes, answers, settings, applications) in one file, to move it to another computer or Chrome profile.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="addb" id="exportAll">Export to a file</button><button class="addb" id="importAll">Import from a file</button><input type="file" id="importFile" accept=".json,application/json" hidden></div>
+        <div id="ioMsg" class="hint" style="margin-top:6px"></div>
+        <div style="margin-top:10px"><button class="danger" id="deleteAll">Delete all my data</button></div>
+        <p class="hint" style="margin-top:8px"><a href="privacy.html" target="_blank">Privacy policy</a> · <a href="terms.html" target="_blank">Terms</a> · <a href="#" id="replayTour">Replay the tour</a></p>
+        <p class="hint" style="margin-top:16px">Everything is stored in this browser (and in your own Google Drive if you turn on backup). Passwords are never saved or filled.</p></div>
+    </section>
+  </div>
+</div>
+<script src="lib/mammoth.browser.min.js"></script>
+<script type="module" src="options.js"></script>
+</body>
+</html>
