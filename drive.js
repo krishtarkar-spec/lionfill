@@ -161,8 +161,10 @@ const LFDrive = (() => {
   // ---------- Buttons in Settings ----------
   async function signIn() {
     const token = await getToken(true);
-    const who = await (await fetch('https://www.googleapis.com/oauth2/v2/userinfo', { headers: { Authorization: 'Bearer ' + token } })).json().catch(() => ({}));
-    await setState({ signedIn: true, email: who.email || '', error: '' });
+    // Which account the backup is on, read from Drive itself (no separate email permission needed)
+    const about = await (await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', { headers: { Authorization: 'Bearer ' + token } })).json().catch(() => ({}));
+    const who = { email: (about.user && about.user.emailAddress) || '' };
+    await setState({ signedIn: true, email: who.email, error: '' });
     let restored = null;
     try { restored = await restoreMerge(); } catch (e) { await setState({ error: e.message }); }
     await backup();

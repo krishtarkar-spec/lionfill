@@ -12,7 +12,7 @@ let sessionKey = null;
 let page = null;      // what the site page told us: {kind,title,company,step,url,board}
 let ctx = {};         // what background knows about this tab: {source,title,company}
 let settings = {};
-let pageKey = '';     // url + step, to tell a real new page from fields appearing
+let pageKey = '', filledFields = [], pageTurn = 0;     // url + step, to tell a real new page from fields appearing
 let filledKey = '';   // the page we last autofilled
 let busy = false;
 
@@ -166,7 +166,7 @@ async function autofill() {
   $('result').innerHTML = '<div class="empty">Working through the page. Workday skills take a second each.</div>';
   const { isBase, ...resume } = active;
   const r = await send({ type: 'fillAll', resume });
-  filledKey = pageKey;
+  filledKey = pageKey; filledFields = [...(page?.fields || [])];
   setBusy(false);
   if (!r || r.error) { $('result').innerHTML = `<div class="err">${esc(updatedMsg(r?.error))}</div>`; return null; }
   renderResult(r);
@@ -436,8 +436,13 @@ window.addEventListener('message', async (e) => {
   if (d.ja === 'page') {
     page = d.info || {};
     ctx = (await send({ type: 'jobContext' })) || {};
-    const key = (page.url || '').split('#')[0] + '|' + (page.step || '');
+    // Same address, but the fields we filled are mostly gone: the site moved to its next page
+    const now = new Set(page.fields || []);
+    const gone = filledFields.length >= 3 && filledFields.filter((k) => now.has(k)).length < filledFields.length / 2;
+    if (gone) pageTurn++;
+    const key = (page.url || '').split('#')[0] + '|' + (page.step || '') + '|' + pageTurn;
     const isNew = key !== pageKey;
+    if (isNew) filledFields = [];
     pageKey = key;
     // A new application (a different form) on this tab: back to the normal panel
     if (savedNow && isNew && page.kind === 'application' && (page.url || '').split('#')[0] !== savedPage && (page.url || '').split('#')[0] !== (savedNow.url || '').split('#')[0]) await clearSaved();

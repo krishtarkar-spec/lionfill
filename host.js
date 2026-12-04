@@ -5,6 +5,11 @@
   if (globalThis.__jaHost === LOAD) return;
   globalThis.__jaHost = LOAD;
   const TOP = window.top === window;
+  // After Lionfill is updated or reloaded, the copy still running in tabs that were already open is cut off.
+  // It then stops quietly instead of logging "Extension context invalidated".
+  let dead = false;
+  const alive = () => { if (dead) return false; try { if (chrome.runtime && chrome.runtime.id) return true; } catch {} dead = true; return false; };
+  const send = (m) => { if (!alive()) return Promise.resolve(null); try { return chrome.runtime.sendMessage(m).catch(() => null); } catch { dead = true; return Promise.resolve(null); } };
   // A panel left behind by the previous version of the extension no longer works: remove it
   if (TOP) document.querySelectorAll('#ja-autofill-host').forEach((e) => e.remove());
 
@@ -58,13 +63,13 @@
       if (QUICK) {
         // Easy Apply's Submit sits in LinkedIn's pop-up; Indeed Apply has its own page
         if (QUICK === 'LinkedIn' && !b.closest('[role=dialog],.artdeco-modal,.jobs-easy-apply-modal')) return;
-        chrome.runtime.sendMessage({ type: 'logApplication', info: quickInfo() }).catch(() => {});
+        send({ type: 'logApplication', info: quickInfo() }).catch(() => {});
         return;
       }
       // Only job applications count: a page we know is an application, or an embedded form with real questions
       const formLike = () => [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]),select,textarea')].filter((el) => el.offsetParent !== null).length >= 3 || !!document.querySelector('input[type=file]');
       const info = TOP ? pageInfo() : { url: location.href, frameApp: formLike() };
-      chrome.runtime.sendMessage({ type: 'logApplication', info }).catch(() => {});
+      send({ type: 'logApplication', info }).catch(() => {});
     }
   }, true);
 
@@ -81,7 +86,7 @@
       const kq = location.href.split('#')[0] + '|' + (mq ? mq[0] : '');
       if (!mq || doneSent === kq) return;
       doneSent = kq;
-      chrome.runtime.sendMessage({ type: 'confirmSeen', info: quickInfo() }).catch(() => {});
+      send({ type: 'confirmSeen', info: quickInfo() }).catch(() => {});
       return;
     }
     const formish = [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]),select,textarea')].filter((el) => el.offsetParent !== null && !el.closest('#ja-autofill-host')).length;
@@ -91,10 +96,10 @@
     const key = location.href.split('#')[0];
     if (!m || doneSent === key) return;
     doneSent = key;
-    chrome.runtime.sendMessage({ type: 'confirmSeen', info: { url: location.href, title: document.title, phrase: m[0] } }).catch(() => {});
+    send({ type: 'confirmSeen', info: { url: location.href, title: document.title, phrase: m[0] } }).catch(() => {});
   }
   let doneTimer = null;
-  const doneSchedule = () => { if (!doneTimer) doneTimer = setTimeout(() => { doneTimer = null; checkDone(); }, 1200); };
+  const doneSchedule = () => { if (!alive()) return; if (!doneTimer) doneTimer = setTimeout(() => { doneTimer = null; checkDone(); }, 1200); };
   new MutationObserver(doneSchedule).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   doneSchedule();
 
@@ -106,7 +111,7 @@
   let host = null, frame = null, tab = null, root = null, docked = false, panelReady = false;
   // Secret for this tab's panel: only a panel holding it can act. Websites can't read it (it lives in this script's own world).
   const TOKEN = crypto.randomUUID();
-  const registered = chrome.runtime.sendMessage({ type: 'panelToken', token: TOKEN }).catch(() => {});
+  const registered = send({ type: 'panelToken', token: TOKEN }).catch(() => {});
 
   function build() {
     host = document.createElement('div');
@@ -221,7 +226,7 @@
     box.querySelector('.rn').textContent = d.resume || '';
     tab.classList.add('asking');
     const answer = async (yes) => {
-      const e = await chrome.runtime.sendMessage({ type: 'answerApply', yes, title: box.querySelector('.r').value, company: box.querySelector('.c').value }).catch(() => null);
+      const e = await send({ type: 'answerApply', yes, title: box.querySelector('.r').value, company: box.querySelector('.c').value }).catch(() => null);
       if (!yes) { tab.classList.remove('asking'); return; }
       box.innerHTML = '<div class="done"></div>';
       box.querySelector('.done').textContent = `✅ Saved to your applications: ${e?.title || ''}${e?.company ? ' at ' + e.company : ''}.`;
@@ -235,13 +240,13 @@
   let hiddenTab = false;
   async function hideFor(mode) {
     if (mode === 'tab') hiddenTab = true;
-    else await chrome.runtime.sendMessage({ type: 'setHide', mode, site: location.hostname }).catch(() => {});
+    else await send({ type: 'setHide', mode, site: location.hostname }).catch(() => {});
     if (host) host.style.display = 'none';
     dock(false);
   }
   async function isHidden() {
     if (hiddenTab) return true;
-    const r = await chrome.runtime.sendMessage({ type: 'hideState', site: location.hostname }).catch(() => null);
+    const r = await send({ type: 'hideState', site: location.hostname }).catch(() => null);
     return !!(r && r.hidden);
   }
 
@@ -324,6 +329,18 @@
     return 'other';
   }
 
+  // Which form fields are on screen now: lets the panel tell a new page from the same page growing
+  function fieldKeys() {
+    const out = [];
+    for (const el of document.querySelectorAll('input,select,textarea,button[aria-haspopup="listbox"]')) {
+      if (el.closest('#ja-autofill-host') || !vis(el) || /^(hidden|submit|button|image|reset)$/i.test(el.type || '')) continue;
+      const k = el.id || el.name || el.getAttribute('aria-label') || el.getAttribute('data-automation-id') || '';
+      if (k) out.push(k.slice(0, 80));
+      if (out.length >= 150) break;
+    }
+    return out;
+  }
+
   function pageInfo() {
     const jp = jobPosting();
     const base = globalThis.JobUtil.jobInfo(location.href, document);
@@ -343,6 +360,7 @@
       title: (jp && jp.title) || liTitle || boardTitle || base.title || '',
       company: (jp && jp.company) || liCo || boardCo || base.company || '',
       step: header ? header.innerText.trim() : '',
+      fields: fieldKeys(),
       url: location.href,
       board: BOARDS.test(location.hostname),
     };
@@ -375,17 +393,17 @@
     const sig = signature();
     if (sig !== lastSig) {
       lastSig = sig;
-      chrome.runtime.sendMessage({ type: 'pageSeen', info: pageInfo() }).catch(() => {});
+      send({ type: 'pageSeen', info: pageInfo() }).catch(() => {});
       post({ ja: 'page', info: pageInfo() });
     }
   }
 
   let timer = null, lastUrl = location.href;
-  const schedule = () => { if (!timer) timer = setTimeout(() => { timer = null; check(); }, 900); };
+  const schedule = () => { if (!alive()) return; if (!timer) timer = setTimeout(() => { timer = null; check(); }, 900); };
   new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
   setInterval(() => { if (location.href !== lastUrl) { lastUrl = location.href; schedule(); } }, 800);
   check();
   // Came here right after clicking Submit (e.g. a "Thank you" page)? Ask then.
-  setTimeout(async () => { const d = await chrome.runtime.sendMessage({ type: 'pendingApply' }).catch(() => null); if (d) showAsk(d); }, 1200);
+  setTimeout(async () => { const d = await send({ type: 'pendingApply' }).catch(() => null); if (d) showAsk(d); }, 1200);
 
 })();

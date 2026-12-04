@@ -53,14 +53,18 @@ $('wnav').innerHTML = TABS.map(([id, t]) => (id === 'settings' ? '<hr>' : '') + 
 $('wnav').onclick = (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.t); };
 
 // ---------- Simple field grids ----------
+// Tell Chrome what each box is, so picking a saved Google address/contact fills it
+const AC = { firstName: 'given-name', middleName: 'additional-name', lastName: 'family-name', preferredName: 'nickname', email: 'email', phone: 'tel',
+  street: 'address-line1', street2: 'address-line2', city: 'address-level2', state: 'address-level1', zip: 'postal-code', country: 'country-name', portfolio: 'url' };
+const AC_TYPE = { email: 'email', phone: 'tel' };
 function grid(el, schema) {
   el.innerHTML = schema.map(([title, fields]) => (title ? `<h4>${esc(title)}</h4>` : '') + fields.map(([k, label, opts]) => {
     const v = profile[k] || '';
     const list = opts && v && !opts.includes(v) ? [...opts, v] : opts;
     const ctl = list
-      ? `<select data-k="${k}">${list.map((o) => `<option value="${esc(o)}"${o === v ? ' selected' : ''}>${esc(o || '—')}</option>`).join('')}</select>`
-      : `<input type="text" data-k="${k}" value="${esc(v)}">`;
-    return `<div><label class="l">${esc(label)}</label>${ctl}</div>`;
+      ? `<select id="pf-${k}" name="${k}" autocomplete="${AC[k] || 'off'}" data-k="${k}">${list.map((o) => `<option value="${esc(o)}"${o === v ? ' selected' : ''}>${esc(o || '—')}</option>`).join('')}</select>`
+      : `<input type="${AC_TYPE[k] || 'text'}" id="pf-${k}" name="${k}" autocomplete="${AC[k] || 'off'}" data-k="${k}" value="${esc(v)}">`;
+    return `<div><label class="l" for="pf-${k}">${esc(label)}</label>${ctl}</div>`;
   }).join('')).join('');
 }
 function renderGrids() { grid($('g-personal'), PERSONAL); grid($('g-eeo'), EEO); grid($('g-prefs'), PREFS); }
@@ -392,13 +396,15 @@ function openResume(id) {
   else { const a = document.createElement('a'); a.href = url; a.download = r.name; a.click(); }
 }
 $('csv').onclick = () => {
-  const q = (x) => '"' + String(x ?? '').replace(/"/g, '""') + '"';
-  const rows = [['#', 'Date', 'Role', 'Company', 'Job board', 'Status', 'Resume used', 'Resume type', 'Link', 'Added by'],
-    ...apps.map((a, i) => [i + 1, new Date(a.date).toLocaleDateString(), a.title || hostOf(a.url), a.company || hostOf(a.url), a.source, statusOf(a), a.resume, a.resumeKind === 'tailored' ? 'Tailored' : 'Base', a.url, a.external ? 'You (External)' : 'Lionfill'])];
-  const blob = new Blob([rows.map((r) => r.map(q).join(',')).join('\n')], { type: 'text/csv' });
+  const W = (vals, min, max) => Math.max(min, Math.min(max, Math.max(...vals.map((v) => String(v ?? '').length)) + 2));
+  const data = apps.map((a, i) => [i + 1, a.date ? new Date(a.date) : '', a.title || hostOf(a.url), a.company || hostOf(a.url), a.source || '', statusOf(a), a.resume || '', a.resumeKind === 'tailored' ? 'Tailored' : 'Base', a.url || '', a.external ? 'You (External)' : 'Lionfill']);
+  const heads = ['#', 'Date', 'Role', 'Company', 'Job board', 'Status', 'Resume used', 'Resume type', 'Link', 'Added by'];
+  const types = ['number', 'date', 'text', 'text', 'text', 'text', 'text', 'text', 'link', 'text'];
+  const max = [6, 14, 50, 35, 18, 16, 45, 14, 60, 16];
+  const cols = heads.map((h, c) => ({ head: h, type: types[c], width: c === 1 ? 14 : W([h, ...data.map((r) => r[c])], h.length + 4, max[c]) }));
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'lionfill-applications.csv';
+  a.href = URL.createObjectURL(globalThis.LFXlsx.build(cols, data));
+  a.download = 'lionfill-applications.xlsx';
   a.click();
 };
 
@@ -508,7 +514,8 @@ async function renderGoogle() {
   }
   $('gBox').innerHTML = `<div class="okline">✓ Signed in as ${esc(g.email || 'your Google account')} · Last backup: ${esc(ago(g.lastBackup))}</div>
     ${g.error ? `<div class="errline">Last backup failed: ${esc(g.error)}</div>` : ''}
-    <p class="hint" style="margin:12px 0 4px">Resume files to back up:</p>
+    <p class="hint" style="margin:10px 0 0">Your applications, info and answers are backed up automatically, a few seconds after every change.</p>
+    <p class="hint" style="margin:12px 0 4px">Also back up these resume files:</p>
     <label class="opt${mode === 'base' ? ' on' : ''}"><input type="radio" name="bk" value="base"${mode === 'base' ? ' checked' : ''}><span><b>Base Resumes only</b> (default)<small>Every Base you set is kept. Tailored resumes stay on this computer.</small></span></label>
     <label class="opt${mode === 'all' ? ' on' : ''}"><input type="radio" name="bk" value="all"${mode === 'all' ? ' checked' : ''}><span><b>All resumes</b><small>Base and tailored. Each file is stored once, no duplicates.</small></span></label>
     <p class="hint">Backed-up files are never deleted automatically.</p>
@@ -551,42 +558,90 @@ function renderAccount() {
 
 // ---------- Tour: walks through each page right after setup ----------
 const TOUR = [
-  { tab: 'resume', t: 'This is your Base Resume', p: 'Lionfill fills every application from it. Got a tailored version for one job? Drop it in the panel on that application.' },
+  { tab: 'resume', spot: ['#drop', '#parsed'], t: 'This is your Base Resume', p: 'Lionfill fills every application from it. Got a tailored version for one job? Drop it in the panel on that application.' },
   { tab: 'personal', t: 'Just the boring bits', p: "Applications ask for these all the time. Add them once and you'll never type your zip code again.", fill: ['street', 'street2', 'zip', 'county'] },
-  { tab: 'eeo', t: 'Questions employers ask', p: 'Set your answers once and Lionfill fills them in for you.', fill: 'all' },
+  { tab: 'eeo', spot: ['#g-eeo'], t: 'Questions employers ask', p: 'Set your answers once and Lionfill fills them in for you.', fill: 'all' },
   { tab: 'prefs', t: 'The questions every application sneaks in', p: 'Relocation, salary, start date. Set them once and change them anytime.', fill: ['relocate', 'salary', 'startDate', 'hearAbout'] },
-  { tab: 'work', t: 'Your jobs, schools and skills', p: "All read from your resume. Fix anything here and it's fixed everywhere. Education and Skills work the same way." },
-  { tab: 'answers', t: 'Lionfill learns as you apply', p: 'Answer a new question on any application, tick "Save for next time", and it lands here.' },
-  { tab: 'apps', t: 'No more application spreadsheets', p: 'Every application you submit is saved: role, company, date and the exact resume you sent. Update the status as you hear back. Interview? Open the resume you applied with in one click.' },
-  { tab: 'settings', t: "You're all set", p: 'Back up to your own Google Drive, export your data, or replay this tour anytime. Now open any job application and Lionfill takes it from there.' },
+  { tab: 'work', spot: ['#work > *:first-child'], t: 'Your jobs, schools and skills', p: "All read from your resume. Fix anything here and it's fixed everywhere. Education and Skills work the same way." },
+  { tab: 'answers', spot: ['#qas'], t: 'Lionfill learns as you apply', p: 'Answer a new question on any application, tick "Save for next time", and it lands here.' },
+  { tab: 'apps', spot: ['#chips', '.tablewrap'], t: 'No more application spreadsheets', p: 'Every application you submit is saved: role, company, date and the exact resume you sent. Update the status as you hear back. Interview? Open the resume you applied with in one click.' },
+  { tab: 'settings', spot: ['#gBox'], t: "You're all set", p: 'Back up to your own Google Drive, export your data, or replay this tour anytime. Now open any job application and Lionfill takes it from there.' },
 ];
+// The tour: the page goes dark, a spotlight sits on what each step is about, and a card pops in beside it
 let tourAt = -1;
+let tourEls = null;
+function tourLayer() {
+  if (tourEls) return tourEls;
+  const dim = document.createElement('div'); dim.className = 'tourdim';
+  const spot = document.createElement('div'); spot.className = 'tourspot';
+  const card = document.createElement('div'); card.className = 'tourc'; card.setAttribute('role', 'dialog'); card.setAttribute('aria-live', 'polite');
+  document.body.append(dim, spot, card);
+  requestAnimationFrame(() => dim.classList.add('on'));
+  window.addEventListener('resize', placeTour);
+  window.addEventListener('scroll', placeTour, { passive: true });
+  tourEls = { dim, spot, card };
+  return tourEls;
+}
 function startTour() { tourAt = 0; location.hash = ''; showTour(); }
 function endTour() {
   tourAt = -1;
-  document.querySelectorAll('.tourc').forEach((x) => x.remove());
+  if (tourEls) {
+    const { dim, spot, card } = tourEls;
+    dim.classList.remove('on'); spot.style.opacity = 0; card.classList.add('out');
+    window.removeEventListener('resize', placeTour); window.removeEventListener('scroll', placeTour);
+    setTimeout(() => { dim.remove(); spot.remove(); card.remove(); }, 260);
+    tourEls = null;
+  }
   document.querySelectorAll('.tour-hl').forEach((x) => x.classList.remove('tour-hl'));
   chrome.storage.local.set({ tourDone: Date.now() });
   showTab('home');
 }
+function tourTargets(st) {
+  if (st.fill && st.fill !== 'all') return st.fill.map((k) => document.querySelector(`[data-k="${k}"]`)?.closest('div')).filter(Boolean);
+  const pane = document.querySelector(`.wpane>[data-pane="${st.tab}"]`);
+  const els = (st.spot || []).map((q) => pane.querySelector(q) || document.querySelector(q)).filter((e) => e && e.offsetParent !== null);
+  return els.length ? els : [pane];
+}
+function placeTour() {
+  if (tourAt < 0 || !tourEls) return;
+  const { spot, card } = tourEls;
+  const els = tourTargets(TOUR[tourAt]);
+  const rs = els.map((e) => e.getBoundingClientRect());
+  const pad = 10, vh = innerHeight, vw = innerWidth;
+  let l = Math.min(...rs.map((r) => r.left)) - pad, t = Math.min(...rs.map((r) => r.top)) - pad;
+  let r = Math.max(...rs.map((x) => x.right)) + pad, b = Math.max(...rs.map((x) => x.bottom)) + pad;
+  t = Math.max(t, 8); b = Math.min(b, vh - 8, t + Math.round(vh * 0.42)); // a long list only gets its top lit, so the card fits below
+  Object.assign(spot.style, { left: l + 'px', top: t + 'px', width: Math.max(0, r - l) + 'px', height: Math.max(0, b - t) + 'px', opacity: 1 });
+  // Card: below the spotlight if it fits, else above, else beside it on the right
+  const cw = card.offsetWidth || 380, ch = card.offsetHeight || 200, gap = 16;
+  let cx = Math.min(Math.max(16, l), vw - cw - 16), cy;
+  if (b + gap + ch < vh - 8) cy = b + gap;
+  else if (t - gap - ch > 8) cy = t - gap - ch;
+  else { cy = Math.min(Math.max(16, t), vh - ch - 16); cx = r + gap + cw < vw ? r + gap : Math.max(16, l - gap - cw); }
+  Object.assign(card.style, { left: cx + 'px', top: cy + 'px' });
+}
 function showTour() {
-  document.querySelectorAll('.tourc').forEach((x) => x.remove());
   document.querySelectorAll('.tour-hl').forEach((x) => x.classList.remove('tour-hl'));
   const st = TOUR[tourAt];
   showTab(st.tab);
   const pane = document.querySelector(`.wpane>[data-pane="${st.tab}"]`);
   const last = tourAt === TOUR.length - 1;
-  const c = document.createElement('div');
-  c.className = 'tourc';
-  c.innerHTML = `<span class="tn">${tourAt + 1}</span><div class="tb"><b>${esc(st.t)}</b><p>${esc(st.p)}</p>
-    <div class="tf">${tourAt ? '<button class="tbk">Back</button>' : ''}<button class="tnx">${last ? 'Finish' : st.fill ? 'Done, next' : 'Next'}</button><span>${tourAt + 1} of ${TOUR.length}</span>${last ? '' : '<button class="tsk">Skip tour</button>'}</div></div>`;
-  pane.insertBefore(c, pane.querySelector('h3')?.nextSibling || pane.firstChild);
+  const { card } = tourLayer();
+  card.classList.remove('pop', 'out');
+  card.innerHTML = `<div class="th"><img src="icons/icon48.png" alt=""><span><b class="lion">Lion</b>fill tour</span><span class="tc">${tourAt + 1} of ${TOUR.length}</span></div>
+    <div class="tt"><span class="tn">${tourAt + 1}</span>${esc(st.t)}</div><p>${esc(st.p)}</p>
+    <div class="tdots">${TOUR.map((_, k) => `<i class="${k === tourAt ? 'on' : k < tourAt ? 'done' : ''}"></i>`).join('')}</div>
+    <div class="tf">${tourAt ? '<button class="tbk">Back</button>' : ''}<button class="tnx">${last ? 'Finish' : st.fill ? 'Done, next' : 'Next'}</button>${last ? '' : '<button class="tsk">Skip tour</button>'}</div>`;
   if (st.fill === 'all') pane.querySelectorAll('[data-k]').forEach((el) => el.closest('div')?.classList.add('tour-hl'));
   else (st.fill || []).forEach((k) => document.querySelector(`[data-k="${k}"]`)?.closest('div')?.classList.add('tour-hl'));
-  c.querySelector('.tnx').onclick = async () => { if (st.fill && dirty) await saveAll(); if (last) endTour(); else { tourAt++; showTour(); } };
-  c.querySelector('.tbk')?.addEventListener('click', () => { tourAt--; showTour(); });
-  c.querySelector('.tsk')?.addEventListener('click', endTour);
+  card.querySelector('.tnx').onclick = async () => { if (st.fill && dirty) await saveAll(); if (last) endTour(); else { tourAt++; showTour(); } };
+  card.querySelector('.tbk')?.addEventListener('click', () => { tourAt--; showTour(); });
+  card.querySelector('.tsk')?.addEventListener('click', endTour);
+  // Bring the step's area into view, then light it up and pop the card in
+  const first = tourTargets(st)[0];
   window.scrollTo(0, 0);
+  if (first && first.getBoundingClientRect().top > innerHeight - 300) first.scrollIntoView({ block: 'start' });
+  requestAnimationFrame(() => { placeTour(); void card.offsetWidth; card.classList.add('pop'); placeTour(); card.querySelector('.tnx').focus({ preventScroll: true }); });
 }
 $('replayTour')?.addEventListener('click', (e) => { e.preventDefault(); startTour(); });
 

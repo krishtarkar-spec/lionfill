@@ -24,7 +24,7 @@ button{cursor:pointer}
 .g2{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px 14px}
 .g2 h4{grid-column:1/-1;margin:10px 0 0;font-size:12px;letter-spacing:.04em;color:var(--mute);text-transform:uppercase}
 label.l{display:block;font-size:13px;font-weight:500;margin-bottom:3px}
-input[type=text],input[type=email],input:not([type]),select,textarea{width:100%;background:#fff;padding:8px 9px;border:1px solid #d1d5db;border-radius:7px;font-size:14px;color:var(--ink)}
+input[type=text],input[type=email],input[type=tel],input:not([type]),select,textarea{width:100%;background:#fff;padding:8px 9px;border:1px solid #d1d5db;border-radius:7px;font-size:14px;color:var(--ink)}
 .drop{border:2px dashed #cbd5e1;border-radius:10px;padding:18px;text-align:center;color:#64748b;cursor:pointer}
 .drop:hover,.drop.over{border-color:var(--ac);background:var(--ac-soft);color:var(--ac2)}
 .parsed{margin-top:12px;font-size:13.5px}
@@ -125,15 +125,32 @@ td.num{color:var(--mute);width:36px}
 .welcome h2 .brand{color:var(--ac)}
 
 /* Tour card: small and quiet */
-.tourc{display:flex;gap:10px;align-items:flex-start;max-width:520px;background:#fff8f3;border:1px solid #f8dcc9;border-radius:10px;padding:9px 12px;margin:6px 0 14px}
-.tourc .tn{flex:none;width:18px;height:18px;border-radius:50%;background:var(--ac);color:#fff;display:grid;place-items:center;font-size:10.5px;font-weight:600;margin-top:1px}
-.tourc .tb{flex:1;min-width:0}
-.tourc b{display:block;font-size:13px;font-weight:600;color:#1f2937}
-.tourc p{margin:1px 0 0;font-size:12px;line-height:1.45;color:#7c4a2d}
-.tourc .tf{display:flex;align-items:center;gap:8px;margin-top:7px}
-.tourc .tf button{font:inherit;font-size:11.5px;border-radius:7px;padding:3px 10px;cursor:pointer}
-.tourc .tnx{background:var(--ac);color:#fff;border:1px solid var(--ac)}
-.tourc .tbk{background:#fff;border:1px solid #e5e7eb;color:#374151}
+
+/* Tour: dark backdrop, spotlight, card in Lionfill orange */
+.tourdim{position:fixed;inset:0;z-index:900;background:transparent;transition:opacity .25s;opacity:0;pointer-events:none}
+.tourdim.on{opacity:1}
+.tourspot{position:fixed;z-index:901;border-radius:12px;pointer-events:none;box-shadow:0 0 0 3px var(--ac),0 0 0 9999px rgba(17,12,8,.58);transition:left .35s ease,top .35s ease,width .35s ease,height .35s ease,opacity .25s;opacity:0}
+.tourc{position:fixed;z-index:902;width:380px;max-width:calc(100vw - 32px);background:#fff;border-radius:14px;border-top:5px solid var(--ac);box-shadow:0 18px 50px rgba(0,0,0,.28);padding:14px 18px 16px;transition:left .35s ease,top .35s ease;opacity:0}
+.tourc.pop{animation:tpop .28s ease-out forwards}
+.tourc.out{animation:tout .22s ease-in forwards}
+@keyframes tpop{from{opacity:0;transform:translateY(8px) scale(.94)}to{opacity:1;transform:none}}
+@keyframes tout{from{opacity:1}to{opacity:0;transform:scale(.96)}}
+.tourc .th{display:flex;align-items:center;gap:8px;font-size:12.5px;color:#7c4a2d;margin-bottom:10px}
+.tourc .th img{width:22px;height:22px}
+.tourc .th .lion{color:var(--ac);font-weight:700}
+.tourc .th .tc{margin-left:auto;color:#b08d79}
+.tourc .tt{display:flex;align-items:center;gap:10px;font-size:17px;font-weight:700;color:var(--ink);line-height:1.3}
+.tourc .tn{flex:none;width:26px;height:26px;border-radius:50%;background:var(--ac);color:#fff;display:grid;place-items:center;font-size:13px;font-weight:700}
+.tourc p{margin:8px 0 0;font-size:14px;line-height:1.55;color:#4b5563}
+.tourc .tdots{display:flex;gap:6px;margin:14px 0 12px}
+.tourc .tdots i{width:7px;height:7px;border-radius:50%;background:#f3d9cb}
+.tourc .tdots i.done{background:#f7a27a}
+.tourc .tdots i.on{width:20px;border-radius:4px;background:var(--ac)}
+.tourc .tf{display:flex;align-items:center;gap:8px}
+.tourc .tf button{font:inherit;font-size:13.5px;border-radius:9px;padding:7px 16px;cursor:pointer}
+.tourc .tnx{background:var(--ac);color:#fff;border:1px solid var(--ac);font-weight:700}
+.tourc .tnx:hover{background:var(--ac2)}
+.tourc .tbk{background:#fff;border:1px solid var(--line);color:#374151}
 .tourc .tsk{margin-left:auto;background:none;border:0;color:#9ca3af}
-.tourc .tf span{font-size:11px;color:#b08d79}
-.tour-hl input,.tour-hl select{border-color:#f3a77f!important;box-shadow:0 0 0 2px #fdece2}
+.tour-hl input,.tour-hl select{border-color:#f3a77f!important;box-shadow:0 0 0 3px #fde3d4;background:#fffaf6}
+@media (prefers-reduced-motion:reduce){.tourc,.tourspot,.tourdim{transition:none}.tourc.pop{animation:none;opacity:1}}

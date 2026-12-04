@@ -210,15 +210,24 @@
     return k.split(' ').length >= 5 && similarity(nq, k) >= 0.7;
   }
 
+  // Boxes Lionfill leaves alone: they ask for a number only an employer or a referrer has
+  const LEAVE_BLANK = /employee (id|number|no)|\bemp(loyee)? ?id\b|worker id|badge|requisition|referral (code|id|number)|reference (code|number)|associate id/;
+  // Self-identification answers (gender, race, veteran, disability) are only ever chosen from the form's own options
+  const EEO_KEYS = new Set(['gender', 'race', 'hispanic', 'veteran', 'disability', 'pronouns']);
   function answerFor(q, attrs, P, custom = []) {
     const nq = norm(q);
+    if (LEAVE_BLANK.test(nq)) return null;
     for (const c of custom) {
       if (c.a && customMatches(nq, c.q)) return { key: 'custom', value: c.a };
     }
     for (const text of [nq, norm(attrs)]) {
       if (!text) continue;
       for (const [key, re, not] of RULES) {
-        if (re.test(text) && !(not && not.test(text))) return { key, value: P[key] || '' };
+        if (re.test(text) && !(not && not.test(text))) {
+          // The page's hidden names can carry the section's name (e.g. "disabilityData--employeeId"): never answer these from them
+          if (text !== nq && EEO_KEYS.has(key)) return null;
+          return { key, value: P[key] || '' };
+        }
       }
     }
     return null;
@@ -233,6 +242,9 @@
     const T = texts.map(norm);
     let i = T.findIndex((t) => t === a);
     if (i >= 0) return i;
+    // Yes / No answers match options like "No, I do not have a disability" (checked before places: NO is also Norway)
+    const yn0 = a.match(/^(yes|no)\b/);
+    if (yn0) { i = T.findIndex((t) => new RegExp('^' + yn0[1] + '\\b').test(t)); if (i >= 0) return i; }
     // Same thing written another way: NJ / New Jersey, US / United States of America, IN / India
     const forms = sameAs(answer);
     if (forms.size > 1) {
@@ -325,10 +337,12 @@
     el.style.outlineOffset = '1px';
   }
 
-  const visibleOptions = (doc) => [...doc.querySelectorAll('[role="option"],[data-automation-id="promptOption"]')].filter(visible);
+  // Oracle's application forms list their choices as grid cells instead of options
+  const GRID_OPT = '[role="grid"] [role="gridcell"]:not([aria-disabled="true"])';
+  const visibleOptions = (doc) => [...doc.querySelectorAll('[role="option"],[data-automation-id="promptOption"],' + GRID_OPT)].filter((o) => visible(o) && !o.closest('#ja-autofill-host') && optText(o).length < 80);
 
   // Custom dropdowns: react-select inputs, Workday buttons and search prompts
-  const OPT_SEL = '[role="option"],[role="listitem"],[data-automation-id="promptOption"]';
+  const OPT_SEL = '[role="option"],[role="listitem"],[data-automation-id="promptOption"],[role="grid"] [role="gridcell"]:not([aria-disabled="true"])';
   async function fillCombo(el, value) {
     const doc = el.ownerDocument;
     const search = el.hasAttribute('data-ja-select');
@@ -414,6 +428,8 @@
       const t = norm(ownText(el));
       return !!t && !/^(select one|select|choose|please select|none selected)\b/.test(t);
     }
+    // A combobox that shows the chosen value right in its box (Oracle and others)
+    if (el.getAttribute('role') === 'combobox' && el.getAttribute('aria-expanded') !== 'true' && el.value && !EMPTY_PICK.test(norm(el.value))) return true;
     const SV = '[class*="singleValue"],[class*="single-value"],[class*="multiValue"],[class*="multi-value"],[data-automation-id="selectedItem"]';
     for (const box of [el.closest('[class*="select__control"],[class*="-control"]'), el.closest('[class*="container"]:not([class*="input-container"])'), el.closest('[data-automation-id="multiSelectContainer"]')]) {
       const sv = box?.querySelector(SV);
@@ -879,8 +895,12 @@
     for (const h of heads) {
       if (h.compareDocumentPosition(el) & 4) { near = h; if (kindOfText(ownText(h))) kindHead = h; } else break;
     }
-    // A heading that isn't a known section (e.g. "Address") inside a known one keeps the known one
-    const kind = near ? (kindOfText(ownText(near)) || (kindHead ? kindOfText(ownText(kindHead)) : '')) : '';
+    // A heading that isn't a known section (e.g. "Address") inside a known one keeps the known one,
+    // but a heading at the same level as it (e.g. "Questions" after "Education") starts a new part of the form
+    const sameLevel = (a, b) => a.tagName === b.tagName && (a.className || '') === (b.className || '');
+    const newPart = (h) => /question|additional|general|other info|skills|voluntary|self.?identif|disclosure|demographic|equal/i.test(ownText(h));
+    const inherit = kindHead && near !== kindHead && !sameLevel(near, kindHead) && !newPart(near);
+    const kind = near ? (kindOfText(ownText(near)) || (inherit ? kindOfText(ownText(kindHead)) : '')) : '';
     const title = near ? cleanQ(ownText(near)).slice(0, 50) : '';
     const num = near && (ownText(near).match(/(\d+)\s*$/) || [])[1];
     return { kind, title, head: near, block: num ? Number(num) : null };
@@ -1279,6 +1299,7 @@
       const q = questionOf(el);
       const ans = answerFor(q, attrsOf(el), P, custom);
       if (!ans || !nonEmpty(ans.value)) continue;
+      if (EEO_KEYS.has(ans.key) && el.tagName !== 'SELECT' && ans.key !== 'pronouns') continue; // never typed into a free-text box
       const before = ans.key === 'street' && el.tagName === 'INPUT' ? snapshot(doc) : null;
       const st = el.tagName === 'SELECT' ? fillSelect(el, ans.value, overwrite) : fillText(el, first(ans.value), overwrite);
       if (st === 'filled') {
@@ -1399,6 +1420,14 @@
     out.filled += await runJobBlocks(doc, resume?.parsed?.experience || [], overwrite, replaceDesc, out.notes);
     out.filled += await runEduSections(doc, resume?.parsed?.education || [], overwrite, out.notes);
     out.filled += await runGeneric(doc, P, custom || [], overwrite);
+    // Some answers make new fields appear (pick a Country and the address fields show up): fill those too
+    for (let pass = 0; pass < 2; pass++) {
+      await sleep(900);
+      markSelects(doc);
+      const more = await runGeneric(doc, P, custom || [], false);
+      if (!more) break;
+      out.filled += more;
+    }
 
     const att = attachResume(doc, resume, overwrite);
     if (att) {
