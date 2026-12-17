@@ -119,16 +119,25 @@ const LFDrive = (() => {
     const remote = await (await download(dataFile.id)).json();
     const local = await chrome.storage.local.get([...DATA_KEYS, 'resumes']);
     const out = {};
-    // Personal info, answers and settings: take the backup's only where this browser has none yet
-    for (const k of ['profile', 'custom', 'hiddenSites', 'presetsV1']) {
-      const empty = local[k] == null || (Array.isArray(local[k]) ? !local[k].length : typeof local[k] === 'object' && !Object.keys(local[k]).length);
-      if (empty && remote[k] != null) out[k] = remote[k];
+    // Merged box by box: a box filled in this browser wins, an empty one keeps the backup's value (never blanks anything)
+    const filled = (v) => v != null && v !== '' && !(Array.isArray(v) && !v.length);
+    const mergeObj = (r, l) => { const o = { ...(r || {}) }; for (const [k, v] of Object.entries(l || {})) if (filled(v)) o[k] = v; return o; };
+    if (remote.profile || local.profile) out.profile = mergeObj(remote.profile, local.profile);
+    if (remote.presetsV1 || local.presetsV1) out.presetsV1 = mergeObj(remote.presetsV1, local.presetsV1);
+    // Saved answers: both lists, one per question (this browser's answer wins)
+    if (remote.custom || local.custom) {
+      const byQ = new Map();
+      for (const c of [...(remote.custom || []), ...(local.custom || [])]) if (c && c.q) byQ.set(String(c.q).trim().toLowerCase(), c);
+      out.custom = [...byQ.values()];
     }
+    if (!filled(local.hiddenSites) && filled(remote.hiddenSites)) out.hiddenSites = remote.hiddenSites; // a site shown again here stays shown
     if (remote.settings) out.settings = { ...remote.settings, ...(local.settings || {}) };
     // Same person on a new laptop: keep their original Lionfill id so they aren't counted twice
     if (remote.account && remote.account.id) {
       const la = local.account || {};
-      out.account = { ...remote.account, ...la, id: remote.account.id, sentHash: la.id === remote.account.id ? la.sentHash : null };
+      out.account = { ...mergeObj(remote.account, la), id: remote.account.id, sentHash: la.id === remote.account.id ? la.sentHash : null };
+      // This browser had already signed up under a new number: that extra sign-up row gets removed from the sheet
+      if (la.id && la.id !== remote.account.id && la.sentHash) out.account.replaces = la.id;
     }
     // Applications and Base history: join both lists (same application = same id)
     const apps = new Map((remote.applications || []).map((a) => [a.id || a.url + a.date, a]));

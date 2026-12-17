@@ -181,6 +181,25 @@ const addSkill = () => {
   renderSkills(); markDirty();
 };
 $('addSkill').onclick = addSkill;
+
+// ---------- Languages (under Skills) ----------
+const LANG_LEVELS = ['Basic', 'Intermediate', 'Advanced', 'Fluent', 'Native'];
+const LANG_SKILLS = [['reading', 'Reading'], ['writing', 'Writing'], ['speaking', 'Speaking'], ['understanding', 'Understanding']];
+function renderLangs() {
+  const L = Array.isArray(profile.languages) ? profile.languages : [];
+  $('langs').innerHTML = L.map((l, i) => `<div class="lrow" data-li="${i}"><div class="lh"><input type="text" data-ln value="${esc(l.name || '')}" placeholder="Language" aria-label="Language"><button class="addb" data-rml="${i}">Remove</button></div>
+    <div class="lg">${LANG_SKILLS.map(([k, t]) => `<div><label class="l">${t}</label><select data-lk="${k}">${['', ...LANG_LEVELS].map((v) => `<option${(l[k] || '') === v ? ' selected' : ''}>${v}</option>`).join('')}</select></div>`).join('')}</div></div>`).join('');
+}
+function readLangs() {
+  profile.languages = [...document.querySelectorAll('#langs .lrow')].map((r) => {
+    const o = { name: r.querySelector('[data-ln]').value.trim() };
+    r.querySelectorAll('[data-lk]').forEach((s) => { o[s.dataset.lk] = s.value; });
+    return o;
+  }).filter((l) => l.name);
+}
+$('addLang').onclick = () => { readLangs(); profile.languages.push({ name: '', reading: '', writing: '', speaking: '', understanding: '' }); renderLangs(); markDirty(); $('langs').querySelector('.lrow:last-child [data-ln]')?.focus(); };
+$('langs').addEventListener('click', (e) => { const i = e.target.dataset.rml; if (i == null) return; readLangs(); profile.languages.splice(+i, 1); renderLangs(); markDirty(); });
+$('langs').addEventListener('change', markDirty);
 $('newSkill').onkeydown = (e) => { if (e.key === 'Enter') addSkill(); };
 
 function ensureBase() {
@@ -739,7 +758,7 @@ function readGrids() {
 document.addEventListener('input', (e) => { if (e.target.closest('.wpane') && !e.target.closest('#newSkill,[data-pane="apps"],[data-pane="welcome"],#gBox,#workStatus')) markDirty(); });
 
 async function saveAll() {
-  readGrids(); readWork(); readEdu();
+  readGrids(); readWork(); readEdu(); readLangs();
   custom = [...document.querySelectorAll('.qa')]
     .map((r) => { const [q, a] = r.querySelectorAll('input'); return { ...JSON.parse(r.dataset.extra || '{}'), q: q.value.trim(), a: a.value.trim() }; })
     .filter((x) => x.q && x.a);
@@ -760,7 +779,7 @@ async function saveAll() {
 $('save').onclick = saveAll;
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 
-function renderAll() { renderGrids(); renderParsed(); renderWork(); renderEdu(); renderSkills(); }
+function renderAll() { renderGrids(); renderParsed(); renderWork(); renderEdu(); renderSkills(); renderLangs(); }
 
 (async () => {
   await chrome.runtime.sendMessage({ type: 'seedPresets' }).catch(() => {});

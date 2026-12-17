@@ -15,6 +15,8 @@ let settings = {};
 let pageKey = '', filledFields = [], pageTurn = 0;     // url + step, to tell a real new page from fields appearing
 let filledKey = '';   // the page we last autofilled
 let busy = false;
+let lost = false;     // Lionfill couldn't reach the page twice: offer Refresh Lionfill
+const REFRESH_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 
 // ---------- Start ----------
 const TOKEN = new URLSearchParams(location.hash.slice(1)).get('t') || '';
@@ -71,11 +73,20 @@ function renderState() {
   const st = $('state');
   const posting = page?.kind === 'posting';
   const noResume = !active;
-  ['fill', 'fillnext'].forEach((id) => { $(id).disabled = busy || posting || noResume; });
+  $('fill').disabled = busy || (noResume && !posting);
+  $('fillnext').disabled = busy || posting || noResume;
   $('next').disabled = busy || posting;
-  if (posting) {
+  if (!busy) {
+    if (posting) $('fill').textContent = 'Start application';
+    else if (lost) $('fill').innerHTML = 'Refresh Lionfill ' + REFRESH_SVG;
+    else $('fill').textContent = filledKey && filledKey === pageKey ? 'Autofill again' : 'Autofill this page';
+  }
+  if (lost && !posting) {
     st.hidden = false;
-    st.textContent = 'Job posting detected. Click Apply on the site and I\'ll fill the application.';
+    st.innerHTML = '<b>Let Lionfill be as fresh as you.</b><br>Anything you typed stays as it is.';
+  } else if (posting) {
+    st.hidden = false;
+    st.textContent = 'Job posting. Start application presses this site\'s own Apply button and stops at any sign-in page.';
   } else if (noResume) {
     st.hidden = false;
     st.textContent = 'Drop your Base Resume above to start.';
@@ -165,9 +176,15 @@ async function autofill() {
   setBusy(true);
   $('result').innerHTML = '<div class="empty">Working through the page. Workday skills take a second each.</div>';
   const { isBase, ...resume } = active;
-  const r = await send({ type: 'fillAll', resume });
+  // Lionfill gets a second try on its own; if the page still doesn't answer, the panel offers Refresh Lionfill
+  const noAnswer = (x) => !x || (x.error && /context invalidated|receiving end|no tab/i.test(x.error)) || x.answered === 0;
+  if (lost) await send({ type: 'refreshLionfill' });
+  let r = await send({ type: 'fillAll', resume });
+  if (noAnswer(r)) { await send({ type: 'refreshLionfill' }); r = await send({ type: 'fillAll', resume }); }
   filledKey = pageKey; filledFields = [...(page?.fields || [])];
+  lost = noAnswer(r);
   setBusy(false);
+  if (lost) { $('result').innerHTML = ''; return null; }
   if (!r || r.error) { $('result').innerHTML = `<div class="err">${esc(updatedMsg(r?.error))}</div>`; return null; }
   renderResult(r);
   // Some sites finish updating a moment later (tags, dropdowns): check again
@@ -177,8 +194,10 @@ async function autofill() {
 
 let lastNotes = [];
 let openSec = '', openBlk = '';
+let lastFixes = [], fixOpen = false;
 function renderResult(r) {
   if (r.notes) lastNotes = r.notes;
+  if (r.corrections) lastFixes = r.corrections;
   const list = r.checklist || [];
   const req = r.required || { total: 0, done: 0 };
   const done = list.filter((c) => c.ok).length;
@@ -213,10 +232,12 @@ function renderResult(r) {
   $('result').innerHTML = `
     <div class="sum"><span>${done}/${list.length} fields filled</span><small>${needAll ? `<em>${needAll} need${needAll === 1 ? 's' : ''} you</em>` : 'All required fields done'}</small></div>
     <div class="prog"><i style="width:${pct}%"></i></div>
+    ${lastFixes.length ? `<div class="fixed"><button class="fh" id="fixT" aria-expanded="${fixOpen}">↻ Corrected ${lastFixes.length} site guess${lastFixes.length === 1 ? '' : 'es'}<span class="ch">${fixOpen ? '▾' : '▸'}</span></button>${fixOpen ? `<ul>${lastFixes.map((f) => `<li>${esc(f.label)}: ${esc(f.from)} → ${esc(f.to)}</li>`).join('')}</ul>` : ''}</div>` : ''}
     ${html || '<div class="empty">No form fields found on this page.</div>'}
     ${lastNotes.length ? `<div class="lab">NOTES</div><ul class="notes">${lastNotes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
     <div class="empty">Check the page, then click Next or Submit yourself.</div>`;
   wireFixes(list);
+  if ($('fixT')) $('fixT').onclick = () => { fixOpen = !fixOpen; renderResult({ checklist: list, required: req }); };
   $('result').querySelectorAll('[data-again]').forEach((b) => { b.onclick = () => fillSection(b.dataset.again, b); });
   $('result').querySelectorAll('.sh').forEach((h) => { h.onclick = () => {
     const box = h.parentElement, was = box.classList.contains('open');
@@ -311,15 +332,36 @@ async function fillAndNext() {
 }
 
 let toastTimer = null;
-function toast(text) {
+function toast(text, ms = 7000) {
   const t = $('toast');
   t.textContent = text;
+  t.classList.remove('fade');
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 7000);
+  toastTimer = setTimeout(() => { t.classList.add('fade'); toastTimer = setTimeout(() => { t.hidden = true; t.classList.remove('fade'); }, 300); }, ms);
 }
 
-$('fill').onclick = autofill;
+// Start application (job postings): the site's own Apply button
+async function startApplication() {
+  setBusy(true, 'Opening the application…');
+  const r = await send({ type: 'startApply' });
+  setBusy(false);
+  if (r?.clicked) toast('Opened the application. If the site asks you to sign in, do that, then click Autofill.');
+  else if (r?.skipped) toast('On LinkedIn and Indeed, open the job on the company\'s own site to apply.');
+  else toast('No Apply button found here. Click Apply on the site yourself.');
+}
+
+// Refresh Lionfill (the button beside ☰, and the big button when the page stopped answering): the job page is not reloaded
+async function refreshLionfill(btn) {
+  btn?.classList.add('spin');
+  const r = await send({ type: 'refreshLionfill' });
+  setTimeout(() => btn?.classList.remove('spin'), 700);
+  if (r?.ok) { lost = false; renderState(); toast('Lionfill refreshed. Your answers on the page are untouched.', 2000); }
+  else { lost = true; renderState(); }
+}
+
+$('fill').onclick = () => (page?.kind === 'posting' ? startApplication() : autofill());
+$('refresh').onclick = () => refreshLionfill($('refresh'));
 $('fillnext').onclick = fillAndNext;
 $('next').onclick = nextPage;
 $('auto').onchange = async () => {

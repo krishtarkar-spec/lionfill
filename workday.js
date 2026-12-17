@@ -366,5 +366,5 @@
     return { filled, notes };
   }
 
-  globalThis.JAWorkday = { __load: globalThis.__jaLoad || 'static', applies, run, findSection, entries, fillPrompt };
+  globalThis.JAWorkday = { __load: globalThis.__jaLoad || 'static', applies, run, findSection, entries, fillPrompt, typeInto };
 })();

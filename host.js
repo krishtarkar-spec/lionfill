@@ -26,6 +26,7 @@
       reply(r.none ? null : r); // frames without a Next button stay quiet
       return;
     }
+    if (msg.type === 'ja-start') { reply(startApply()); return; }
     if (msg.type === 'ja-learn') {
       try { reply(F.learn(msg.payload.profile, msg.payload.parsed, msg.payload.custom)); } catch { reply([]); }
       return;
@@ -91,6 +92,9 @@
     }
     const formish = [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]),select,textarea')].filter((el) => el.offsetParent !== null && !el.closest('#ja-autofill-host')).length;
     if (formish > 3) return; // still a form, not a confirmation page
+    // A step of a multi-step form (Eightfold and others) still has Next / Continue / Submit: not finished yet
+    const stepBtn = [...document.querySelectorAll('button,input[type=submit],a[role="button"],[role="button"]')].some((b) => b.offsetParent !== null && !b.closest('#ja-autofill-host') && /^(next|continue|save and continue|submit|submit application|review and submit)$/i.test((b.innerText || b.value || '').trim()));
+    if (stepBtn) return;
     const text = (document.body.innerText || '').slice(0, 6000);
     const m = text.match(DONE_RE);
     const key = location.href.split('#')[0];
@@ -283,8 +287,22 @@
     }
   });
 
+  // ---------- Start application: the site's own Apply button ----------
+  function startApply() {
+    // LinkedIn and Indeed apply buttons are skipped: their own Easy Apply is not a company application
+    if (/(^|\.)(linkedin|indeed)\.com$/.test(location.hostname)) return { skipped: 'board' };
+    const re = /^(apply|apply now|apply for this job|apply for this position|apply for this role|apply to this job|apply on company site|apply on company website|start application|start your application|i'?m interested)$/i;
+    const btn = [...document.querySelectorAll('a,button,[role="button"],input[type=submit],input[type=button]')]
+      .filter((b) => vis(b) && !b.closest('#ja-autofill-host') && !/linkedin|indeed|easy apply|quick apply|with linkedin|with indeed/i.test((b.innerText || b.value || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.href || '')))
+      .find((b) => re.test((b.innerText || b.value || b.getAttribute('aria-label') || '').trim()));
+    if (!btn) return null;
+    const label = (btn.innerText || btn.value || 'Apply').trim();
+    btn.click();
+    return { clicked: label };
+  }
+
   // ---------- What kind of page is this? ----------
-  const ATS = /myworkdayjobs\.com$|myworkdaysite\.com$|greenhouse\.io$|lever\.co$|ashbyhq\.com$|smartrecruiters\.com$|icims\.com$|taleo\.net$|successfactors\.(com|eu)$|jobvite\.com$|workable\.com$|bamboohr\.com$|breezy\.hr$|recruitee\.com$|applytojob\.com$|rippling\.com$|dover\.com$|paylocity\.com$|ultipro\.com$|ukg\.net$|adp\.com$|oraclecloud\.com$|teamtailor\.com$|pinpointhq\.com$|gem\.com$/;
+  const ATS = /myworkdayjobs\.com$|myworkdaysite\.com$|greenhouse\.io$|lever\.co$|ashbyhq\.com$|smartrecruiters\.com$|icims\.com$|taleo\.net$|successfactors\.(com|eu)$|sapsf\.(com|eu|cn)$|jobvite\.com$|workable\.com$|bamboohr\.com$|breezy\.hr$|recruitee\.com$|applytojob\.com$|rippling\.com$|dover\.com$|paylocity\.com$|ultipro\.com$|ukg\.net$|adp\.com$|oraclecloud\.com$|teamtailor\.com$|pinpointhq\.com$|gem\.com$/;
   const BOARDS = /(^|\.)linkedin\.com$|(^|\.)indeed\.com$|(^|\.)glassdoor\.(com|co\.\w+)$|joinhandshake\.com$|jobright\.ai$|ziprecruiter\.com$|dice\.com$|wellfound\.com$|builtin\w*\.com$|simplify\.jobs$|monster\.com$|careerbuilder\.com$|otta\.com$|welcometothejungle\.com$|hiring\.cafe$/;
   const vis = (el) => el && (el.offsetParent !== null || el.getClientRects().length);
 
@@ -314,9 +332,11 @@
     const email = [...document.querySelectorAll('input[type=email],input[name*=email i],input[id*=email i],input[autocomplete=email]')].some(vis);
     const textCount = [...document.querySelectorAll('input[type=text],input:not([type]),input[type=email],input[type=tel],select,textarea,button[aria-haspopup="listbox"]')].filter(vis).length;
     const atsApply = ATS.test(location.hostname) && /apply|application|candidate/i.test(location.href);
+    // SuccessFactors: the application and the Candidate Profile it asks you to complete ("Career Opportunities: My Profile")
+    const sfProfile = /successfactors\.(com|eu)$|sapsf\.(com|eu|cn)$/.test(location.hostname) && (/my profile|candidate profile|apply|application/i.test(document.title) || (/career_ns=(profile|job_application|candidate)|candidate/i.test(location.href) && (email || fileInput))) && textCount >= 2;
     const workday = !!document.querySelector('[data-automation-id="applyFlowPage"],[data-automation-id="progressBar"],[id^="workExperience-"]');
     const embedded = !!document.querySelector('iframe#grnhse_iframe,iframe[src*="greenhouse.io"],iframe[src*="lever.co"],iframe[src*="ashbyhq.com"],iframe[src*="smartrecruiters.com"],iframe[src*="icims.com"],iframe[src*="workable.com"]');
-    return workday || embedded || (atsApply && textCount >= 2) || (fileInput && email && textCount >= 3) || (textCount >= 4 && /apply|application/i.test(location.href + document.title));
+    return workday || embedded || sfProfile || (atsApply && textCount >= 2) || (fileInput && email && textCount >= 3) || (textCount >= 4 && /apply|application/i.test(location.href + document.title));
   }
 
   // Once a tab is in an application, its later steps count too (a step can have just one question)

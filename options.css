@@ -154,3 +154,7 @@ td.num{color:var(--mute);width:36px}
 .tourc .tsk{margin-left:auto;background:none;border:0;color:#9ca3af}
 .tour-hl input,.tour-hl select{border-color:#f3a77f!important;box-shadow:0 0 0 3px #fde3d4;background:#fffaf6}
 @media (prefers-reduced-motion:reduce){.tourc,.tourspot,.tourdim{transition:none}.tourc.pop{animation:none;opacity:1}}
+
+.lrow{border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0;max-width:680px}
+.lrow .lh{display:flex;gap:8px;align-items:center;margin-bottom:8px}.lrow .lh input{max-width:240px}
+.lrow .lg{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}

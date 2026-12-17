@@ -20,20 +20,48 @@ async function framesOf(tabId) {
   return frames.filter((f) => f.frameId === 0 || !/^(chrome-extension:|about:|data:|javascript:)/.test(f.url));
 }
 
-// Ask every frame; if the page doesn't answer (old copy after an update), reconnect and ask again
+// Lionfill's code into some frames of a tab (forms in frames that loaded late, or an old copy after an update)
+async function injectFrames(tabId, frameIds) {
+  try {
+    const target = frameIds ? { tabId, frameIds } : { tabId, allFrames: true };
+    await chrome.scripting.executeScript({ target, func: (id) => { globalThis.__jaLoad = id; }, args: [LOAD_ID] });
+    await chrome.scripting.executeScript({ target, files: SCRIPTS });
+  } catch {}
+}
+
+// Ask every frame. A frame that doesn't answer gets Lionfill put into it and is asked again,
+// and a form that is still loading in a frame is waited for once.
 async function askAll(tabId, msg) {
-  const frames = await framesOf(tabId);
-  const ask = () => Promise.all(frames.map((f) => chrome.tabs.sendMessage(tabId, msg, { frameId: f.frameId }).catch(() => undefined)));
-  let res = await ask();
-  if (res[0] === undefined && res.every((r) => r === undefined || r === null)) { await injectInto(tabId); res = await ask(); }
+  const askSome = (fs) => Promise.all(fs.map((f) => chrome.tabs.sendMessage(tabId, msg, { frameId: f.frameId }).catch(() => undefined)));
+  let frames = await framesOf(tabId);
+  let res = await askSome(frames);
+  const silent = frames.filter((f, i) => res[i] === undefined);
+  if (silent.length) {
+    if (silent.some((f) => f.frameId === 0) && res.every((r) => r === undefined || r === null)) await injectInto(tabId);
+    else await injectFrames(tabId, silent.map((f) => f.frameId));
+    const again = await askSome(silent);
+    silent.forEach((f, k) => { res[frames.indexOf(f)] = again[k]; });
+  }
+  // Nothing to fill anywhere yet: a frame may still be loading its form
+  if (msg.type === 'ja-fill' && !res.some((r) => r && ((r.checklist || []).length || r.filled))) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const now = await framesOf(tabId);
+    const fresh = now.filter((f) => !frames.some((x) => x.frameId === f.frameId));
+    if (fresh.length) {
+      await injectFrames(tabId, fresh.map((f) => f.frameId));
+      res = res.concat(await askSome(fresh));
+      frames = frames.concat(fresh);
+    }
+  }
   return res;
 }
 
 function merge(results) {
-  const out = { filled: 0, notes: [], checklist: [], required: { total: 0, done: 0, missing: [] } };
+  const out = { filled: 0, notes: [], checklist: [], required: { total: 0, done: 0, missing: [] }, answered: results.filter((r) => r != null).length };
   for (const r of results.filter(Boolean)) {
     out.filled += r.filled || 0;
     out.notes.push(...(r.notes || []));
+    if (r.corrections) (out.corrections ||= []).push(...r.corrections); // only a fill reports corrections; a re-check keeps the panel's list
     out.checklist.push(...(r.checklist || []));
     if (r.required) {
       out.required.total += r.required.total;
@@ -324,7 +352,7 @@ async function panelOk(sender) {
   const v = (await chrome.storage.session.get(key))[key];
   return v === sender.frameId;
 }
-const PANEL_ACTIONS = new Set(['fillAll', 'checkAll', 'fixField', 'nextPage', 'learnAll', 'saveAnswer', 'jobContext', 'openInfo', 'seedPresets', 'answerApply', 'pendingApply', 'savedState', 'clearSaved']);
+const PANEL_ACTIONS = new Set(['startApply', 'refreshLionfill', 'fillAll', 'checkAll', 'fixField', 'nextPage', 'learnAll', 'saveAnswer', 'jobContext', 'openInfo', 'seedPresets', 'answerApply', 'pendingApply', 'savedState', 'clearSaved']);
 
 // ---------- Google backup ----------
 // Only Lionfill's own pages (Settings, setup) can start Google actions, never a web page or the panel inside one
@@ -391,6 +419,19 @@ function route(msg, sender, tabId, run, reply) {
       const ok = res.some((r) => r === true);
       if (ok && msg.save && msg.question && !SENSITIVE.test(msg.question)) await saveAnswer(msg.question, msg.value);
       return { ok };
+    })());
+    // Press the site's own Apply button on a job posting (never on LinkedIn or Indeed)
+    case 'startApply': return run(askAll(tabId, { type: 'ja-start' }).then((res) => res.find((r) => r?.clicked) || res.find((r) => r?.skipped) || { none: true }));
+    // Refresh Lionfill: put a fresh copy of Lionfill into every frame of the page (the page itself is not reloaded)
+    case 'refreshLionfill': return run((async () => {
+      // Only the frames that stopped answering get a fresh copy, so a working panel stays as it is
+      const frames = await framesOf(tabId);
+      const res = await Promise.all(frames.map((f) => chrome.tabs.sendMessage(tabId, { type: 'ja-check' }, { frameId: f.frameId }).catch(() => undefined)));
+      const silent = frames.filter((f, i) => res[i] === undefined);
+      if (silent.some((f) => f.frameId === 0)) await injectInto(tabId);
+      else if (silent.length) await injectFrames(tabId, silent.map((f) => f.frameId));
+      const again = await askAll(tabId, { type: 'ja-check' });
+      return { ok: again.some((r) => r != null) };
     })());
     case 'nextPage': return run(askAll(tabId, { type: 'ja-next' }).then((res) => res.find((r) => r?.clicked) || res.find((r) => r?.final) || { none: true }));
     case 'learnAll': return run(learnTab(tabId, msg.parsed));
@@ -491,10 +532,10 @@ async function syncAccount() {
   if (a.sentHash === h) return;
   try {
     const r = await fetch(REG_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ id: a.id, first: a.first, last: a.last, email: a.email || '', v: chrome.runtime.getManifest().version }) });
+      body: JSON.stringify({ id: a.id, first: a.first, last: a.last, email: a.email || '', v: chrome.runtime.getManifest().version, ...(a.replaces ? { replaces: a.replaces } : {}) }) });
     if (!r.ok) return;
     const { account: now } = await chrome.storage.local.get('account');
-    if (now && JSON.stringify([now.first, now.last, now.email || '']) === h) await chrome.storage.local.set({ account: { ...now, sentHash: h, sentAt: Date.now() } });
+    if (now && JSON.stringify([now.first, now.last, now.email || '']) === h) { const { replaces, ...rest } = now; await chrome.storage.local.set({ account: { ...rest, sentHash: h, sentAt: Date.now() } }); }
   } catch (e) { /* offline: try again next time */ }
 }
 chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.account) syncAccount(); });

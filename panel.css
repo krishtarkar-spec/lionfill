@@ -125,3 +125,15 @@ main.saved>*:not(#savedView){display:none!important}
 .done b{display:block;color:#065f46}
 .done .s{margin-top:2px;word-break:break-word}
 .done a{display:inline-block;margin-top:6px;color:var(--ac2);cursor:pointer;font-size:13px}
+
+/* 1.8: refresh, lost connection, corrected site guesses */
+.ib{display:inline-grid;place-items:center}
+.ib.spin svg{animation:jaSpin .7s linear}
+@keyframes jaSpin{to{transform:rotate(1turn)}}
+.go svg{vertical-align:-3px;margin-left:6px}
+.toast.fade{transition:opacity .3s;opacity:0}
+.fixed{margin-top:8px;border:1px solid var(--ac-line);background:var(--ac-soft);border-radius:10px;font-size:13px}
+.fixed .fh{display:flex;gap:8px;align-items:center;width:100%;padding:8px 12px;border:0;background:none;color:#7c2d12;font-weight:600;text-align:left;cursor:pointer}
+.fixed .fh .ch{margin-left:auto}
+.fixed ul{margin:0;padding:0 12px 8px 28px;color:#374151}.fixed li{padding:2px 0}
+@media (prefers-reduced-motion:reduce){.ib.spin svg{animation:none}.toast.fade{transition:none}}
