@@ -137,3 +137,24 @@ main.saved>*:not(#savedView){display:none!important}
 .fixed .fh .ch{margin-left:auto}
 .fixed ul{margin:0;padding:0 12px 8px 28px;color:#374151}.fixed li{padding:2px 0}
 @media (prefers-reduced-motion:reduce){.ib.spin svg{animation:none}.toast.fade{transition:none}}
+
+/* 1.9: states for every page */
+[hidden]{display:none!important}
+.priv{background:var(--ac-soft);border-color:var(--ac-line);color:#7c2d12;font-size:13.5px;line-height:1.45}
+.priv b{display:block;margin-bottom:2px}
+#idleView .t{font-weight:700}
+#idleView .s{color:var(--mute);font-size:13px;margin-top:2px}
+#idleView a,.all{display:inline-block;margin-top:8px;color:var(--ac2);font-size:13px;font-weight:600;text-decoration:underline;cursor:pointer}
+.recent{padding:2px 12px}
+.recent .ap{padding:8px 0;border-top:1px solid #f3f4f6;font-size:13.5px;line-height:1.35}
+.recent .ap:first-child{border-top:0}
+.recent .ap small{display:block;color:var(--mute);font-size:12px}
+.recent .none{padding:10px 0;color:var(--mute);font-size:13px}
+.sec.wide{width:100%;margin-top:10px}
+.state.okmsg{background:#ecfdf5;border-color:#a7f3d0;color:#065f46}
+.sub{margin-top:18px;border:1px solid #a7f3d0;background:#ecfdf5;border-radius:14px;padding:20px 16px;text-align:center}
+.sub .ok{width:42px;height:42px;border-radius:50%;background:#059669;color:#fff;display:grid;place-items:center;font-size:21px;font-weight:700;margin:0 auto}
+.sub b{display:block;font-size:17px;color:#065f46;margin-top:10px}
+.sub .s{margin-top:4px;word-break:break-word}
+.sub .cd{font-size:12.5px;color:#065f46;margin-top:10px}
+.sub a{display:inline-block;margin-top:6px;color:var(--ac2);cursor:pointer;font-size:13px}

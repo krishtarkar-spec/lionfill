@@ -14,6 +14,12 @@
   </header>
   <main>
     <div id="savedView" hidden></div>
+    <div id="privView" class="box priv" hidden><b>Not filled</b>Lionfill doesn't fill sign-in pages for banking and personal accounts. Your details only go into job applications.</div>
+    <div id="idleView" class="box" hidden>
+      <div class="t">No application on this page</div>
+      <div class="s">Open a job posting or application and Lionfill will get ready.</div>
+      <a id="anyway" hidden>Fill this page anyway</a>
+    </div>
     <div class="box" id="jobBox">
       <div class="job">
         <div class="logo" id="jlogo">?</div>
@@ -25,6 +31,7 @@
       </div>
     </div>
 
+    <div id="resWrap">
     <div class="lab">RESUME IN USE</div>
     <div class="box">
       <div class="res"><b id="rname">No resume yet</b><span class="badge" id="rbadge" hidden></span></div>
@@ -34,9 +41,17 @@
       <input type="file" id="file" accept=".pdf,.docx" hidden>
       <div class="err" id="err"></div>
     </div>
+    </div>
+    <div id="recentView" hidden>
+      <div class="lab">RECENT APPLICATIONS</div>
+      <div class="box recent" id="recent"></div>
+      <button class="sec wide" id="addApp">+ Add application</button>
+      <a class="all" id="allApps">View all applications</a>
+    </div>
 
     <div id="ask" class="askc" hidden></div>
     <div id="state" class="state" hidden></div>
+    <div id="appView">
     <button class="go" id="fill">Autofill this page</button>
     <div class="row2">
       <button class="sec" id="fillnext">Autofill + Next</button>
@@ -47,6 +62,7 @@
     <div id="result"><div class="empty">Click Autofill to fill this page. A checklist of every field will show here.</div></div>
     <button class="learn" id="learn">Save answers I typed on this page</button>
     <div id="learned"></div>
+    </div>
   </main>
   <footer>
     <span>You review &amp; submit. Nothing is sent for you.</span>

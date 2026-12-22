@@ -4,7 +4,7 @@ importScripts('drive.js');
 // application came from, and keeps the applications list.
 
 // ---------- Talking to every frame of a tab ----------
-const SCRIPTS = ['util.js', 'filler.js', 'workday.js', 'host.js'];
+const SCRIPTS = ['util.js', 'filler.js', 'bank.js', 'workday.js', 'host.js'];
 const LOAD_ID = Math.random().toString(36).slice(2); // new on every update, so pages load the new code
 async function injectInto(tabId) {
   try {
@@ -116,7 +116,6 @@ async function setCtx(tabId, patch) {
 }
 
 chrome.tabs.onUpdated.addListener(async (tabId, info) => {
-  if (info.status === 'loading') chrome.action.setPopup({ tabId, popup: 'popup.html' }).catch(() => {});
   if (!info.url) return;
   let host = '';
   try { host = new URL(info.url).hostname; } catch { return; }
@@ -134,6 +133,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(async ({ sourceTabId,
   const src = await getCtx(sourceTabId);
   const fromUrl = boardFromUrl(url || '');
   if (src.source || fromUrl) await setCtx(tabId, { source: fromUrl || src.source, title: src.title, company: src.company, inherited: true, onBoard: false });
+  if (src.applyAt && Date.now() - src.applyAt < 2 * 3600000) await setCtx(tabId, { applyAt: src.applyAt });
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => { chrome.storage.session.remove([ctxKey(tabId), 'active_' + tabId, 'pt_' + tabId, 'pv_' + tabId, 'pend_' + tabId, 'saved_' + tabId]).catch(() => {}); });
@@ -259,8 +259,8 @@ async function markSaved(tabId, e) {
   if (!e || tabId == null) return;
   const { baseResume } = await chrome.storage.local.get('baseResume');
   const saved = { id: e.id, title: e.title, company: e.company, date: e.date, resume: e.resume || baseResume?.name || '', resumeKind: e.resumeKind, url: e.url || '' };
-  await chrome.storage.session.set({ ['saved_' + tabId]: saved });
-  await setCtx(tabId, { savedAt: Date.now() });
+  // Shown once as a 5-second "Application submitted" notice; nothing is kept that could bring it back later
+  await setCtx(tabId, { savedAt: Date.now(), applyAt: 0 });
   chrome.tabs.sendMessage(tabId, { type: 'ja-saved', saved }, { frameId: 0 }).catch(() => {});
 }
 
@@ -421,7 +421,7 @@ function route(msg, sender, tabId, run, reply) {
       return { ok };
     })());
     // Press the site's own Apply button on a job posting (never on LinkedIn or Indeed)
-    case 'startApply': return run(askAll(tabId, { type: 'ja-start' }).then((res) => res.find((r) => r?.clicked) || res.find((r) => r?.skipped) || { none: true }));
+    case 'startApply': return run(setCtx(tabId, { applyAt: Date.now() }).then(() => askAll(tabId, { type: 'ja-start' })).then((res) => res.find((r) => r?.clicked) || res.find((r) => r?.skipped) || { none: true }));
     // Refresh Lionfill: put a fresh copy of Lionfill into every frame of the page (the page itself is not reloaded)
     case 'refreshLionfill': return run((async () => {
       // Only the frames that stopped answering get a fresh copy, so a working panel stays as it is
@@ -443,13 +443,13 @@ function route(msg, sender, tabId, run, reply) {
       // Remember the role and company from the posting so the application pages can show them
       if (i.kind === 'posting' && i.title) { patch.title = i.title; patch.company = i.company; }
       else if (i.kind === 'application') { patch.appSeen = true; const c = await getCtx(tabId); if (!c.title && i.title) patch.title = i.title; if (!c.company && i.company) patch.company = i.company; }
-      // The toolbar icon opens the side panel on job pages, and the small pop-up everywhere else
-      if (tabId != null) chrome.action.setPopup({ tabId, popup: i.kind === 'other' ? 'popup.html' : '' }).catch(() => {});
+      // This tab is in the middle of applying: a sign-in page that follows is part of the application
+      if (i.kind === 'posting' || i.kind === 'application' || i.kind === 'signin') patch.applyAt = Date.now();
       return Object.keys(patch).length ? setCtx(tabId, patch) : getCtx(tabId);
     })());
     case 'logApplication': return run(onSubmitClicked(tabId, msg.info || {}).then(async (r) => { if (r && r.saved) await markSaved(tabId, r.saved); return r; }));
     case 'confirmSeen': return run(onConfirmSeen(tabId, msg.info || {}));
-    case 'savedState': return run(chrome.storage.session.get('saved_' + tabId).then((o) => o['saved_' + tabId] || null));
+    case 'savedState': reply(null); return;
     case 'clearSaved': return run(chrome.storage.session.remove('saved_' + tabId).then(() => setCtx(tabId, { savedAt: 0, filledAt: 0 })).then(() => true));
     case 'migrate': return run(migrate().then(() => true));
     case 'setWorkStatus': return run(setWorkStatus(msg.status));
@@ -486,6 +486,11 @@ chrome.action.onClicked.addListener(async (tab) => {
   // Clicking the extension brings it back everywhere (sites hidden "always" stay hidden, but it opens on this page now)
   await chrome.storage.local.remove('hideUntilIcon');
   await chrome.storage.session.remove('hideAll');
+  // Pages Chrome doesn't let extensions open on (new tab, chrome:// pages, the Web Store): show Lionfill's own page
+  if (!/^https?:/i.test(tab.url || '') || /^https:\/\/chromewebstore\.google\.com|^https:\/\/chrome\.google\.com\/webstore/i.test(tab.url || '')) {
+    chrome.tabs.create({ url: chrome.runtime.getURL('options.html') });
+    return;
+  }
   sendTop(tab.id, { type: 'ja-toggle' });
 });
 

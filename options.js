@@ -816,6 +816,7 @@ function renderAll() { renderGrids(); renderParsed(); renderWork(); renderEdu();
   const want = location.hash.slice(1);
   if (!account || !account.agreedAt) { wStep = 0; renderWelcome(); showTab('welcome'); }
   else if (want === 'welcome') { renderWelcome(); showTab('welcome'); }
+  else if (want === 'add-app') { showTab('apps'); addDraftRow(); }
   else showTab(TABS.some(([id]) => id === want) ? want : 'home');
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area === 'local' && ch.applications) { apps = ch.applications.newValue || []; if (!document.activeElement?.closest?.('#apps')) renderApps(); }

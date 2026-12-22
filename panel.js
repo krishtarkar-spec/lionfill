@@ -16,6 +16,8 @@ let pageKey = '', filledFields = [], pageTurn = 0;     // url + step, to tell a 
 let filledKey = '';   // the page we last autofilled
 let busy = false;
 let lost = false;     // Lionfill couldn't reach the page twice: offer Refresh Lionfill
+let anyway = '';      // "Fill this page anyway": the page it was asked on
+let signedKey = '';   // the sign-in page we already filled
 const REFRESH_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
 
 // ---------- Start ----------
@@ -49,8 +51,7 @@ async function init() {
   renderResume();
   ctx = (await send({ type: 'jobContext' })) || {};
   renderJob();
-  const sv = await send({ type: 'savedState' });
-  if (sv && !sv.error) showSaved(sv);
+  renderRecent();
   parent.postMessage({ ja: 'ready' }, '*');
   const pend = await send({ type: 'pendingApply' });
   if (pend && !pend.error) showAsk(pend);
@@ -60,7 +61,7 @@ async function init() {
 function renderJob() {
   const title = ctx.title || page?.title || '';
   const company = ctx.company || page?.company || '';
-  $('jtitle').textContent = title || (page?.kind === 'application' ? 'Job application' : 'This page');
+  $('jtitle').textContent = title || (!page ? 'Looking at this page…' : page.kind === 'application' ? 'Job application' : page.kind === 'signin' ? 'Sign in to apply' : 'This page');
   $('jco').textContent = company;
   $('jlogo').textContent = (company || title || '?').trim()[0] || '?';
   const src = ctx.source || page?.board || '';
@@ -69,9 +70,37 @@ function renderJob() {
   renderState();
 }
 
+// Which panel to show: idle (not an application), private (banking/personal sign-in), posting, signin, application
+function mode() {
+  if (!page) return 'loading';
+  const k = page.kind || 'other';
+  if (k === 'private') return 'private';
+  if (k === 'posting' || k === 'signin' || k === 'application') return k;
+  if (anyway && anyway === (page?.url || '').split('#')[0]) return 'application';
+  return 'idle';
+}
+function renderMode() {
+  const m = mode();
+  $('privView').hidden = m !== 'private';
+  $('idleView').hidden = m !== 'idle';
+  $('anyway').hidden = !(m === 'idle' && (page?.nFields || 0) >= 1);
+  $('recentView').hidden = m !== 'idle';
+  $('resWrap').hidden = m === 'private';
+  $('jobBox').hidden = m === 'idle' || m === 'private';
+  $('appView').hidden = m === 'idle' || m === 'private' || m === 'loading';
+  const app = m === 'application';
+  $('fillnext').parentElement.hidden = !app;
+  $('auto').parentElement.hidden = !app;
+  $('learn').hidden = !app;
+  $('learned').hidden = !app;
+  if (m === 'posting' || m === 'signin') { if (m === 'posting') $('result').innerHTML = ''; }
+}
+
 function renderState() {
+  renderMode();
   const st = $('state');
   const posting = page?.kind === 'posting';
+  const signin = page?.kind === 'signin';
   const noResume = !active;
   $('fill').disabled = busy || (noResume && !posting);
   $('fillnext').disabled = busy || posting || noResume;
@@ -86,15 +115,37 @@ function renderState() {
     st.innerHTML = '<b>Let Lionfill be as fresh as you.</b><br>Anything you typed stays as it is.';
   } else if (posting) {
     st.hidden = false;
+    st.className = 'state';
     st.textContent = 'Job posting. Start application presses this site\'s own Apply button and stops at any sign-in page.';
+  } else if (signin) {
+    st.hidden = false;
+    const done = signedKey && signedKey === pageKey;
+    st.className = 'state' + (done ? ' okmsg' : '');
+    st.textContent = done ? 'Filled your details. Type your password to continue.' : 'Sign-in for this application. Lionfill fills your email and name; you type your password.';
   } else if (noResume) {
     st.hidden = false;
+    st.className = 'state';
     st.textContent = 'Drop your Base Resume above to start.';
   } else if (page?.kind === 'application' && filledKey && filledKey !== pageKey) {
     st.hidden = false;
+    st.className = 'state';
     st.textContent = 'New page: not filled yet.';
   } else st.hidden = true;
 }
+
+// ---------- Recent applications (pages that aren't applications) ----------
+async function renderRecent() {
+  const { applications = [] } = await chrome.storage.local.get('applications');
+  const box = $('recent');
+  if (!applications.length) { box.innerHTML = '<div class="none">Applications you submit show up here.</div>'; return; }
+  box.innerHTML = applications.slice(0, 3).map((a) => {
+    const d = a.date ? new Date(a.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+    return `<div class="ap"><b>${esc(a.title || 'Application')}</b>${a.company ? ' · ' + esc(a.company) : ''}<small>${[d, a.source].filter(Boolean).map(esc).join(' · ')}</small></div>`;
+  }).join('');
+}
+$('addApp').onclick = () => send({ type: 'openInfo', section: 'add-app' });
+$('allApps').onclick = () => send({ type: 'openInfo', section: 'apps' });
+$('anyway').onclick = () => { anyway = (page?.url || '').split('#')[0]; $('result').innerHTML = '<div class="empty">Click Autofill to fill this page. A checklist of every field will show here.</div>'; renderState(); };
 
 // ---------- Resume card ----------
 function summary(p) {
@@ -182,6 +233,7 @@ async function autofill() {
   let r = await send({ type: 'fillAll', resume });
   if (noAnswer(r)) { await send({ type: 'refreshLionfill' }); r = await send({ type: 'fillAll', resume }); }
   filledKey = pageKey; filledFields = [...(page?.fields || [])];
+  if (page?.kind === 'signin') signedKey = pageKey;
   lost = noAnswer(r);
   setBusy(false);
   if (lost) { $('result').innerHTML = ''; return null; }
@@ -310,7 +362,7 @@ async function fillSection(name, btn) {
 }
 
 async function refresh() {
-  if (savedNow) return;
+  if (subTimer) return;
   const r = await send({ type: 'checkAll' });
   if (r && !r.error) renderResult(r);
 }
@@ -406,7 +458,7 @@ async function learnPage() {
 $('learn').onclick = learnPage;
 
 // ---------- "Did you apply to this role?" ----------
-let justSaved = false;
+let justSaved = false;   // this panel saved it (no extra toast)
 function showAsk(dr) {
   if (!dr) return;
   const box = $('ask');
@@ -424,41 +476,45 @@ function showAsk(dr) {
     justSaved = true;
     const e = await send({ type: 'answerApply', yes: true, title: $('askR').value, company: $('askC').value });
     box.hidden = true;
-    const sv = await send({ type: 'savedState' });
-    if (sv && !sv.error) showSaved(sv);
-    else if (e && !e.error) showSaved({ title: e.title, company: e.company, date: e.date, resume: e.resume, resumeKind: e.resumeKind });
+    if (e && !e.error) showSaved({ title: e.title, company: e.company, date: e.date, resume: e.resume, resumeKind: e.resumeKind });
   };
   $('askNo').onclick = async () => { await send({ type: 'answerApply', yes: false }); box.hidden = true; };
 }
 
-// ---------- After saving: only the resume used and "Application submitted" ----------
-let savedNow = null;   // what was saved from this tab
-let savedPage = '';    // the page we were on when it was saved
+// ---------- After saving: "Application submitted" for 5 seconds, then the normal panel ----------
+// Nothing is kept: a refresh or the next application never shows it again.
+let subTimer = null;
 function showSaved(sv) {
-  savedNow = sv;
-  savedPage = (page?.url || '').split('#')[0];
+  if (!sv || subTimer) return;   // already showing (the panel and the page can both report the same save)
+  clearInterval(subTimer);
+  $('ask').hidden = true;
   const d = sv.date ? new Date(sv.date) : new Date();
   const when = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  const what = [sv.title, sv.company, when].filter(Boolean).map(esc).join(' · ');
+  const what = [sv.title, sv.company].filter(Boolean).map(esc).join(' · ');
   const tailored = sv.resumeKind === 'tailored';
-  $('savedView').innerHTML = `<div class="lab">${tailored ? 'RESUME USED' : 'BASE RESUME'}</div>
-    <div class="box"><div class="res"><b>${esc(sv.resume || base?.name || 'Your resume')}</b><span class="badge${tailored ? ' new' : ''}">${tailored ? 'Tailored' : 'Base'}</span></div></div>
-    <div class="done"><i class="ok">✓</i><div><b>Application submitted</b><div class="s">${what}</div><a id="viewApps">View in Applications</a></div></div>`;
+  let left = 5;
+  $('savedView').innerHTML = `<div class="sub"><i class="ok">✓</i><b>Application submitted</b><div class="s">${what || 'Saved to your applications'}</div>
+    <div class="s" style="color:var(--mute);font-size:13px">Resume: ${esc(sv.resume || base?.name || 'Your resume')} (${tailored ? 'Tailored' : 'Base'}) · ${esc(when)}</div>
+    <a id="viewApps">View in Applications</a><div class="cd" id="cd">Back to Lionfill in ${left}s</div></div>`;
   $('savedView').hidden = false;
   document.querySelector('main').classList.add('saved');
   $('viewApps').onclick = () => send({ type: 'openInfo', section: 'apps' });
+  subTimer = setInterval(() => {
+    left -= 1;
+    if (left > 0) { const c = $('cd'); if (c) c.textContent = `Back to Lionfill in ${left}s`; return; }
+    endSaved();
+  }, 1000);
 }
-async function clearSaved() {
-  if (!savedNow) return;
-  savedNow = null; savedPage = '';
-  await send({ type: 'clearSaved' });
+function endSaved() {
+  clearInterval(subTimer); subTimer = null;
   $('savedView').hidden = true;
   $('savedView').innerHTML = '';
   document.querySelector('main').classList.remove('saved');
-  $('ask').hidden = true;
-  filledKey = '';
-  $('fill').textContent = 'Autofill this page';
+  // The application is over: the next one starts fresh
+  filledKey = ''; filledFields = []; signedKey = ''; anyway = ''; lastNotes = []; lastFixes = [];
   $('result').innerHTML = '<div class="empty">Click Autofill to fill this page. A checklist of every field will show here.</div>';
+  renderRecent();
+  renderJob();
 }
 
 // ---------- Header / footer ----------
@@ -473,7 +529,7 @@ window.addEventListener('message', async (e) => {
   const d = e.data || {};
   if (d.t !== TOKEN) return;
   if (d.ja === 'autofill') autofill();
-  if (d.ja === 'ask') { if (!savedNow) showAsk(d.draft); }
+  if (d.ja === 'ask') { if (!subTimer) showAsk(d.draft); }
   if (d.ja === 'saved') showSaved(d.saved);
   if (d.ja === 'page') {
     page = d.info || {};
@@ -486,10 +542,10 @@ window.addEventListener('message', async (e) => {
     const isNew = key !== pageKey;
     if (isNew) filledFields = [];
     pageKey = key;
-    // A new application (a different form) on this tab: back to the normal panel
-    if (savedNow && isNew && page.kind === 'application' && (page.url || '').split('#')[0] !== savedPage && (page.url || '').split('#')[0] !== (savedNow.url || '').split('#')[0]) await clearSaved();
-    if (savedNow && !savedPage) savedPage = (page.url || '').split('#')[0];
+    if (anyway && anyway !== (page.url || '').split('#')[0]) anyway = '';
     renderJob();
+    // Sign-in page while applying: fill email and name right away; the password is left for the person
+    if (page.kind === 'signin' && active && !busy && !subTimer && signedKey !== pageKey) { signedKey = pageKey; autofill(); }
     if (isNew && page.kind === 'application' && filledKey) {
       $('fill').textContent = 'Autofill this page';
       if (settings.autoFillPages) autofill();
@@ -508,7 +564,8 @@ chrome.storage.onChanged.addListener((ch, area) => {
   if (ch.settings) { settings = ch.settings.newValue || {}; $('auto').checked = !!settings.autoFillPages; }
   if (ch.applications) {
     const n = ch.applications.newValue || [], o = ch.applications.oldValue || [];
-    if (n.length > o.length && !justSaved && !savedNow) toast(`✅ Saved to your applications: ${n[0].title || 'this job'}${n[0].company ? ' at ' + n[0].company : ''}.`);
+    renderRecent();
+    if (n.length > o.length && !justSaved && !subTimer) toast(`✅ Saved to your applications: ${n[0].title || 'this job'}${n[0].company ? ' at ' + n[0].company : ''}.`);
   }
 });
 

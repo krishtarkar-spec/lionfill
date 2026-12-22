@@ -13,8 +13,29 @@
   // A panel left behind by the previous version of the extension no longer works: remove it
   if (TOP) document.querySelectorAll('#ja-autofill-host').forEach((e) => e.remove());
 
+  // ---------- Banking, government, health and payment accounts: never filled ----------
+  const ATS_HOSTS = /myworkdayjobs\.com$|myworkdaysite\.com$|greenhouse\.io$|lever\.co$|ashbyhq\.com$|smartrecruiters\.com$|icims\.com$|taleo\.net$|successfactors\.(com|eu)$|sapsf\.(com|eu|cn)$|jobvite\.com$|workable\.com$|bamboohr\.com$|breezy\.hr$|recruitee\.com$|applytojob\.com$|rippling\.com$|dover\.com$|paylocity\.com$|ultipro\.com$|ukg\.net$|adp\.com$|oraclecloud\.com$|teamtailor\.com$|pinpointhq\.com$|gem\.com$/;
+  const PRIVATE_HOSTS = /(^|\.)(chase|wellsfargo|bankofamerica|citi|citibank|capitalone|usbank|pnc|tdbank|ally|schwab|fidelity|vanguard|robinhood|paypal|venmo|americanexpress|discover|sofi|chime|coinbase|zelle|irs|ssa|login\.gov|id\.me|mychart|healthcare|anthem|aetna|cigna|kaiserpermanente|unitedhealthcare|etrade|merrilledge|navyfederal|synchronybank|marcus)\.(com|gov|org|me)$|\.gov$|\.mil$|bank|banking|creditunion|\bfcu\b|mychart/i;
+  function isPrivateHost(h) {
+    h = String(h || '').toLowerCase();
+    if (!h) return false;
+    // Job sites stay allowed, even a bank's own careers site (jobs.chase.com, bankofamerica.wd1.myworkdayjobs.com, usajobs.gov)
+    if (ATS_HOSTS.test(h) || /(^|\.)(careers?|jobs|recruiting|talent|apply|hiring)[.-]/.test(h) || /(^|\.)usajobs\.gov$/.test(h)) return false;
+    return PRIVATE_HOSTS.test(h);
+  }
+  const topHost = () => { try { if (window.top === window) return location.hostname; const a = location.ancestorOrigins; return a && a.length ? new URL(a[a.length - 1]).hostname : ''; } catch { return ''; } };
+  // A careers section on the bank's own site (bank.com/careers/...) is a job site too, and so is an
+  // application form from a job site embedded in it (Greenhouse, Workday…)
+  const careersPath = () => /\/(careers?|jobs?|job-search|apply|join-us|opportunities)(\/|$|\?)/i.test(location.pathname);
+  const PRIVATE = () => {
+    if (window.top === window) return isPrivateHost(location.hostname) && !careersPath();
+    if (isPrivateHost(location.hostname)) return true;
+    return !ATS_HOSTS.test(location.hostname) && isPrivateHost(topHost());
+  };
+
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     const F = globalThis.JAFill;
+    if (PRIVATE() && /^ja-(fill|fix|next|start|learn)$/.test(msg.type)) { reply(msg.type === 'ja-fill' ? { frame: location.hostname, filled: 0, blocked: true, notes: [] } : null); return; }
     if (msg.type === 'ja-fill') {
       F.run(msg.payload).then(reply, (e) => reply({ frame: location.hostname, filled: 0, notes: ['Error: ' + e.message] }));
       return true;
@@ -36,7 +57,7 @@
     if (msg.type === 'ja-shortcut') { openPanel(); setTimeout(() => post({ ja: 'autofill' }), 600); reply(true); }
     if (msg.type === 'ja-pageinfo') { reply(pageInfo()); }
     if (msg.type === 'ja-ask') { showAsk(msg.draft); reply(true); }
-    if (msg.type === 'ja-saved') { if (frame) post({ ja: 'saved', saved: msg.saved }); reply(true); }
+    if (msg.type === 'ja-saved') { try { sessionStorage.removeItem('ja-app'); } catch {} applying = false; if (!frame && !userMinimized()) openPanel(); if (frame) post({ ja: 'saved', saved: msg.saved }); reply(true); }
   });
 
   // LinkedIn Easy Apply and Indeed Apply: Lionfill doesn't fill these, it only saves them to your list
@@ -100,6 +121,7 @@
     const key = location.href.split('#')[0];
     if (!m || doneSent === key) return;
     doneSent = key;
+    try { window.top.sessionStorage.removeItem('ja-app'); } catch {} try { sessionStorage.removeItem('ja-app'); } catch {}
     send({ type: 'confirmSeen', info: { url: location.href, title: document.title, phrase: m[0] } }).catch(() => {});
   }
   let doneTimer = null;
@@ -114,7 +136,7 @@
   const W = 380;
   let host = null, frame = null, tab = null, root = null, docked = false, panelReady = false;
   // Secret for this tab's panel: only a panel holding it can act. Websites can't read it (it lives in this script's own world).
-  const TOKEN = crypto.randomUUID();
+  const TOKEN = (crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''));
   const registered = send({ type: 'panelToken', token: TOKEN }).catch(() => {});
 
   function build() {
@@ -215,6 +237,8 @@
     host.style.display = 'block';
     const panelOpen = frame.style.display === 'block' && panelReady;
     if (panelOpen) { post({ ja: 'ask', draft: d }); return; }
+    // The panel was open during the application (not closed by the person): keep it open here and ask inside it
+    if (!userMinimized()) { setMin(false); post({ ja: 'ask', draft: d }); return; }
     // Panel closed: show the question next to the logo
     setMin(true);
     const box = root.querySelector('.ask');
@@ -254,6 +278,7 @@
     return !!(r && r.hidden);
   }
 
+  const userMinimized = () => { try { return !!sessionStorage.getItem('ja-min'); } catch { return false; } };
   function openPanel() {
     hiddenTab = false;
     if (!host) build();
@@ -302,7 +327,7 @@
   }
 
   // ---------- What kind of page is this? ----------
-  const ATS = /myworkdayjobs\.com$|myworkdaysite\.com$|greenhouse\.io$|lever\.co$|ashbyhq\.com$|smartrecruiters\.com$|icims\.com$|taleo\.net$|successfactors\.(com|eu)$|sapsf\.(com|eu|cn)$|jobvite\.com$|workable\.com$|bamboohr\.com$|breezy\.hr$|recruitee\.com$|applytojob\.com$|rippling\.com$|dover\.com$|paylocity\.com$|ultipro\.com$|ukg\.net$|adp\.com$|oraclecloud\.com$|teamtailor\.com$|pinpointhq\.com$|gem\.com$/;
+  const ATS = ATS_HOSTS;
   const BOARDS = /(^|\.)linkedin\.com$|(^|\.)indeed\.com$|(^|\.)glassdoor\.(com|co\.\w+)$|joinhandshake\.com$|jobright\.ai$|ziprecruiter\.com$|dice\.com$|wellfound\.com$|builtin\w*\.com$|simplify\.jobs$|monster\.com$|careerbuilder\.com$|otta\.com$|welcometothejungle\.com$|hiring\.cafe$/;
   const vis = (el) => el && (el.offsetParent !== null || el.getClientRects().length);
 
@@ -327,11 +352,21 @@
     return text.length > 800 && /responsibilit|qualification|requirements|what you('|’)ll do|about the (role|job)|job description|what you('|’)ll bring|who you are/i.test(text);
   }
 
+  // Visible fields inside open shadow roots (web-component forms such as SmartRecruiters' One Click)
+  function shadowFields() {
+    const out = [];
+    const walk = (root) => { for (const e of root.querySelectorAll('*')) if (e.shadowRoot) { out.push(...e.shadowRoot.querySelectorAll('input:not([type=hidden]),select,textarea')); walk(e.shadowRoot); } };
+    try { walk(document); } catch {}
+    return out.filter(vis);
+  }
+
   function looksLikeApplication() {
+    const sh = shadowFields();
+    if (sh.length >= 3 && sh.some((e) => e.type === 'email' || e.type === 'file' || /mail/i.test((e.name || '') + (e.id || '') + (e.getAttribute('autocomplete') || '')))) return true;
     const fileInput = !!document.querySelector('input[type=file]');
     const email = [...document.querySelectorAll('input[type=email],input[name*=email i],input[id*=email i],input[autocomplete=email]')].some(vis);
     const textCount = [...document.querySelectorAll('input[type=text],input:not([type]),input[type=email],input[type=tel],select,textarea,button[aria-haspopup="listbox"]')].filter(vis).length;
-    const atsApply = ATS.test(location.hostname) && /apply|application|candidate/i.test(location.href);
+    const atsApply = ATS.test(location.hostname) && /apply|application|candidate|oneclick/i.test(location.href);
     // SuccessFactors: the application and the Candidate Profile it asks you to complete ("Career Opportunities: My Profile")
     const sfProfile = /successfactors\.(com|eu)$|sapsf\.(com|eu|cn)$/.test(location.hostname) && (/my profile|candidate profile|apply|application/i.test(document.title) || (/career_ns=(profile|job_application|candidate)|candidate/i.test(location.href) && (email || fileInput))) && textCount >= 2;
     const workday = !!document.querySelector('[data-automation-id="applyFlowPage"],[data-automation-id="progressBar"],[id^="workExperience-"]');
@@ -339,13 +374,35 @@
     return workday || embedded || sfProfile || (atsApply && textCount >= 2) || (fileInput && email && textCount >= 3) || (textCount >= 4 && /apply|application/i.test(location.href + document.title));
   }
 
-  // Once a tab is in an application, its later steps count too (a step can have just one question)
+  // Fields a person would fill (no search boxes, newsletters, passwords or buttons)
+  function fillable() {
+    return [...document.querySelectorAll('input,select,textarea')].filter((el) => {
+      const t = (el.type || '').toLowerCase();
+      if (/^(hidden|submit|button|image|reset|password|search|file)$/.test(t) || el.closest('#ja-autofill-host')) return false;
+      if (el.getAttribute('role') === 'searchbox' || /search|query|^q$|newsletter|subscribe|coupon|promo/i.test((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || ''))) return false;
+      return vis(el);
+    });
+  }
+  const passwordShown = () => [...document.querySelectorAll('input[type=password]')].some(vis);
+  const stepButtons = () => [...document.querySelectorAll('button,input[type=submit],a[role="button"],[role="button"]')].some((b) => vis(b) && !b.closest('#ja-autofill-host') && /^(next|continue|save and continue|review|review and submit|submit|submit application)$/i.test((b.innerText || b.value || '').trim()));
+  let applying = false;   // this tab came here from a job posting or application (told by Lionfill's background)
+
+  // What kind of page this is. Lionfill opens by itself only on job postings, applications and the sign-in
+  // pages that are part of applying; everywhere else it waits for a click on its icon.
+  // Once a tab is in an application, every later step counts until it is submitted.
   function pageKind() {
+    if (PRIVATE()) return 'private';
     let inApp = false;
     try { inApp = sessionStorage.getItem('ja-app') === location.hostname; } catch {}
+    const nFill = fillable().length;
+    // A sign-in or create-account page: part of applying only on a job site or right after Apply
+    if (passwordShown() && nFill < 4) return (ATS.test(location.hostname) || applying || inApp) ? 'signin' : 'other';
     if (looksLikeApplication()) { try { sessionStorage.setItem('ja-app', location.hostname); } catch {} return 'application'; }
     if (looksLikePosting()) return 'posting';
-    if (inApp && [...document.querySelectorAll('input:not([type=hidden]),select,textarea,button[aria-haspopup="listbox"]')].some(vis)) return 'application';
+    // Workday and others ask for the email first, password on the next screen
+    const signTitle = /\b(sign ?in|log ?in|create (an |your )?account|sign ?up)\b/i.test(document.title + ' ' + [...document.querySelectorAll('h1,h2')].map((h) => h.textContent).join(' '));
+    if (signTitle && nFill > 0 && nFill < 3 && (ATS.test(location.hostname) || applying)) return 'signin';
+    if (inApp && (nFill > 0 || [...document.querySelectorAll('button[aria-haspopup="listbox"]')].some(vis) || stepButtons())) return 'application';
     return 'other';
   }
 
@@ -383,6 +440,7 @@
       fields: fieldKeys(),
       url: location.href,
       board: BOARDS.test(location.hostname),
+      nFields: fillable().length,
     };
   }
 
@@ -394,10 +452,17 @@
     return location.pathname + location.search + '|' + (step ? step.innerText.trim().slice(0, 60) : '') + '|' + Math.round(n / 3);
   }
 
+  let ctxAt = 0;
   async function check() {
     attach();
+    // Ask (at most every few seconds) whether this tab is in the middle of applying
+    if (Date.now() - ctxAt > 4000) {
+      ctxAt = Date.now();
+      const c = await send({ type: 'jobContext' }).catch(() => null);
+      applying = !!(c && c.applyAt && Date.now() - c.applyAt < 2 * 3600000);
+    }
     const kind = pageKind();
-    if (kind !== 'other' && !shown) {
+    if ((kind === 'application' || kind === 'posting' || kind === 'signin') && !shown) {
       const hidden = await isHidden();
       const { settings = {} } = await chrome.storage.local.get('settings');
       if (hidden) shown = true;

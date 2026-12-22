@@ -35,7 +35,7 @@
     ['relocate', /relocat/],
     ['salary', /salary|compensation|pay expectation|desired pay|expected pay|expected ctc|\bctc\b|cost to company/, /current|present|last|previous|existing/],
     ['startDate', /start date|available to start|earliest (start|availability)|notice period|when can you start|how soon|availability to (start|begin|join)|available to (begin|join)|when (are you|would you be|could you be) (available|able) to (start|begin|join)|^date available$|^availability date$|^available (from|date)$/, /month|year|employ|school|education|graduat/],
-    ['hearAbout', /how (did )?you (first )?(hear|heard|find|found|learn|learned)|where (did )?you (first )?(hear|heard|find|found|learn|learned|see|saw)|how did you come across|how you came across/],
+    ['hearAbout', /how (did )?your? (first )?(hear|heard|find|found|learn|learned)|where (did )?you (first )?(hear|heard|find|found|learn|learned|see|saw)|how did you come across|how you came across/],
     // "Current company" only when a job on the resume says Present; "current or most recent" takes the latest job
     ['recentCompany', /current or (previous|most recent|last|past) (company|employer)|(most recent|latest|last|previous) (company|employer)|current or previous employer/, /former|ever (worked|been employed)/],
     ['recentTitle', /current or (previous|most recent|last|past) (job )?title|(most recent|latest|last|previous) (job )?title/],
@@ -118,7 +118,33 @@
     return out.replace(/\s+/g, ' ').trim();
   }
 
-  const optText = (o) => (o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim();
+  const optText = (o) => { const t = (o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim(); if (t) return t; const h = o.getRootNode && o.getRootNode().host; return h ? (h.innerText || h.textContent || h.getAttribute('label') || '').replace(/\s+/g, ' ').trim() : ''; };
+
+  // ---------- Fields inside open shadow roots (web-component forms such as SmartRecruiters) ----------
+  const QSA = Document.prototype.querySelectorAll, QS = Document.prototype.querySelector, EQSA = Element.prototype.querySelectorAll, FQSA = DocumentFragment.prototype.querySelectorAll;
+  const FIELD_SEL = 'input:not([type=hidden]),select,textarea,[role="combobox"],[role="radio"],[role="checkbox"]';
+  let rootCache = { at: 0, doc: null, roots: [] };
+  function shadowRoots(doc) {
+    if (rootCache.doc === doc && Date.now() - rootCache.at < 800) return rootCache.roots;
+    const roots = [];
+    const walk = (root) => { for (const e of (root === doc ? QSA.call(doc, '*') : FQSA.call(root, '*'))) if (e.shadowRoot) { roots.push(e.shadowRoot); walk(e.shadowRoot); } };
+    try { walk(doc); } catch {}
+    rootCache = { at: Date.now(), doc, roots };
+    return roots;
+  }
+  // When a page keeps its form fields in shadow roots, the page's own searches are widened to look inside them too
+  function deepen(doc) {
+    if (doc.__jaDeep) return;
+    const roots = shadowRoots(doc);
+    if (roots.reduce((n, r) => n + FQSA.call(r, FIELD_SEL).length, 0) < 3) return;
+    doc.__jaDeep = true;
+    doc.querySelectorAll = function (sel) {
+      const out = [...QSA.call(this, sel)];
+      for (const r of shadowRoots(this)) try { out.push(...FQSA.call(r, sel)); } catch {}
+      return out;
+    };
+    doc.querySelector = function (sel) { return QS.call(this, sel) || this.querySelectorAll(sel)[0] || null; };
+  }
 
   function byIds(el, attr) {
     const ids = el.getAttribute(attr);
@@ -131,7 +157,10 @@
     const parts = [byIds(el, 'aria-labelledby')];
     if (el.id) {
       try { const l = doc.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) parts.push(ownText(l)); } catch {}
+      const rt = el.getRootNode && el.getRootNode();
+      if (rt && rt !== doc && rt.querySelector) try { const l = rt.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) parts.push(ownText(l)); } catch {}
     }
+    { const h = el.getRootNode && el.getRootNode().host; if (h) parts.push(h.getAttribute('label') || h.getAttribute('aria-label') || ''); }
     const wrap = el.closest('label');
     if (wrap) {
       // Skip the part of the label that holds the field itself (placeholder, chosen value, buttons)
@@ -148,19 +177,20 @@
     let q = uniq.join(' ').trim();
     // Workday's "Select One" buttons and similar carry no question of their own: the question is the group's title
     if (/^(select one|select|choose( one)?|please select|required|select one required|select an option)$/.test(norm(cleanQ(q)))) q = '';
-    if (q.length < 2) {
+    const tooShort = (t) => t.length < 2 && !/[\u3040-\u9fff\uac00-\ud7af]/.test(t);
+    if (tooShort(q)) {
       const lg = el.closest('fieldset')?.querySelector('legend');
       if (lg) q = ownText(lg);
     }
-    if (q.length < 2) {
+    if (tooShort(q)) {
       const ff = el.closest('[data-automation-id^="formField-"]');
       const lab = ff && [...ff.querySelectorAll('label,legend,[data-automation-id="richText"]')].find((l) => !l.contains(el) && ownText(l).length > 2);
       if (lab) q = ownText(lab);
     }
-    if (q.length < 2) {
+    if (tooShort(q)) {
       // A label sitting just before the field in the same box (sites that don't link labels to fields)
       let n = el.parentElement;
-      for (let i = 0; i < 7 && n && q.length < 2; i++, n = n.parentElement) {
+      for (let i = 0; i < 7 && n && tooShort(q); i++, n = n.parentElement) {
         const labs = [...n.querySelectorAll('label,legend')].filter((l) => !l.contains(el) && !l.querySelector('input,select,textarea,[role="combobox"]') && (l.compareDocumentPosition(el) & 4));
         const l = labs.pop();
         if (l) {
@@ -172,7 +202,7 @@
         if (n.querySelectorAll('input:not([type=hidden]),select,textarea,[role="combobox"]:not(input)').length > 3) break;
       }
     }
-    if (q.length < 2) {
+    if (tooShort(q)) {
       let n = el.parentElement;
       for (let i = 0; i < 4 && n; i++, n = n.parentElement) {
         const t = ownText(n);
@@ -186,7 +216,7 @@
   const attrsOf = (el) =>
     [el.name, el.id, el.placeholder, el.getAttribute('data-automation-id'), el.getAttribute('autocomplete')].filter(Boolean).join(' ');
 
-  const isRequired = (el, q) => { const t = q || questionOf(el); return !!(el.required || el.getAttribute('aria-required') === 'true' || /\*|✱|\(\s*required\s*\)/i.test(t)) && !/\(\s*optional\s*\)/i.test(t); };
+  const isRequired = (el, q) => { const t = q || questionOf(el); const h = el.getRootNode && el.getRootNode().host; return !!(el.required || el.getAttribute('aria-required') === 'true' || (h && (h.hasAttribute('required') || h.getAttribute('aria-required') === 'true')) || /\*|✱|\(\s*required\s*\)/i.test(t)) && !/\(\s*optional\s*\)/i.test(t); };
 
   // One way of writing a phone number everywhere: (551) 208-8069 for US numbers, otherwise as given
   function tidyPhone(ph) {
@@ -241,6 +271,9 @@
       school: edu.school, degree: [edu.level, edu.degree].filter(Boolean), major: edu.field, gpa: edu.gpa,
       gpaUndergrad: ug.gpa, gpaGrad: grad.gpa,
       gradYear: edu.end?.year ? String(edu.end.year) : '',
+      gradMonth: edu.end?.month ? String(edu.end.month) : '',
+      ugSchool: ug.school, ugMajor: ug.field, ugYear: ug.end?.year ? String(ug.end.year) : '', ugMonth: ug.end?.month ? String(ug.end.month) : '',
+      gradSchool: grad.school, gradMajor: grad.field,
     };
     const P = { ...fromResume };
     for (const [k, v] of Object.entries(saved)) if (v) P[k] = v;
@@ -443,7 +476,7 @@
     }
     return '';
   }
-  function answerFor(q, attrs, P, custom = [], el = null) {
+  function baseAnswerFor(q, attrs, P, custom = [], el = null) {
     const nq = norm(q);
     if (LEAVE_BLANK.test(nq) || TRAP_Q.test(nq)) return null;
     if (FAMILY_Q.test(nq)) return null; // always the person's own answer
@@ -561,7 +594,7 @@
   }
 
   // answer may be a list of acceptable values, tried in order
-  function pickIndex(texts, answer) {
+  function basePickIndex(texts, answer) {
     const list = Array.isArray(answer) ? answer : [answer];
     for (const a of list) {
       const i = pickOne(texts, a);
@@ -573,6 +606,16 @@
       if (real.length === 1 && /acknowledge|agree|understand|consent|certify|confirm|accept|i have read/.test(real[0][0])) return real[0][1];
     }
     return -1;
+  }
+
+  // The answer bank (bank.js) adds meaning-based answers on top of the rules above, when it is loaded
+  function answerFor(q, attrs, P, custom = [], el = null) {
+    const B = globalThis.JABank;
+    return B ? B.wrap(baseAnswerFor, basePickIndex).answerFor(q, attrs, P, custom, el) : baseAnswerFor(q, attrs, P, custom, el);
+  }
+  function pickIndex(texts, answer) {
+    const B = globalThis.JABank;
+    return B ? B.wrap(baseAnswerFor, basePickIndex).pickIndex(texts, answer) : basePickIndex(texts, answer);
   }
 
   // ---------- Writing values so React / Workday register them ----------
@@ -621,11 +664,29 @@
 
   // Oracle's application forms list their choices as grid cells instead of options
   const GRID_OPT = '[role="grid"] [role="gridcell"]:not([aria-disabled="true"])';
-  const visibleOptions = (doc) => [...doc.querySelectorAll('[role="option"],[data-automation-id="promptOption"],' + GRID_OPT)].filter((o) => visible(o) && !o.closest('#ja-autofill-host') && optText(o).length < 300);
+  // react-select menus (Greenhouse's older forms) whose options carry no role
+  const RS_OPT = '[id^="react-select-"][id*="-option-"],[class*="select__option"]:not([class*="select__options"])';
+  const visibleOptions = (doc) => [...doc.querySelectorAll('[role="option"],[data-automation-id="promptOption"],' + RS_OPT + ',' + GRID_OPT)].filter((o) => visible(o) && !o.closest('#ja-autofill-host') && optText(o).length < 300);
 
   // Custom dropdowns: react-select inputs, Workday buttons and search prompts
-  const OPT_SEL = '[role="option"],[role="listitem"],[data-automation-id="promptOption"],[role="grid"] [role="gridcell"]:not([aria-disabled="true"])';
-  async function fillCombo(el, value) {
+  const OPT_SEL = '[role="option"],[role="listitem"],[data-automation-id="promptOption"],' + RS_OPT + ',[role="grid"] [role="gridcell"]:not([aria-disabled="true"])';
+  // Open a dropdown just to read its choices (for questions whose answer depends on them), then close it
+  async function peekOptions(el) {
+    const doc = el.ownerDocument;
+    try {
+      el.focus?.();
+      if (el.tagName === 'INPUT') { key(el, 'ArrowDown', 40); } else { await sleep(40); clickLikeUser(el); }
+      await sleep(350);
+      let opts = visibleOptions(doc);
+      if (!opts.length && el.tagName === 'INPUT') { clickLikeUser(el.closest('[class*="select__control"]') || el); await sleep(350); opts = visibleOptions(doc); }
+      const texts = opts.map((o) => optText(o) || o.getAttribute('aria-label') || '').filter(Boolean).slice(0, 300);
+      key(el, 'Escape', 27); await sleep(120);
+      el.blur?.();
+      return texts;
+    } catch (e) { return []; }
+  }
+
+  async function fillCombo(el, value, how = {}) {
     const doc = el.ownerDocument;
     const search = el.hasAttribute('data-ja-select');
     if (search) return fillSearchSelect(el, value);
@@ -648,6 +709,12 @@
     let opts = visibleOptions(doc);
     if (!opts.length && el.tagName === 'INPUT') { key(el, 'ArrowDown', 40); await sleep(400); opts = visibleOptions(doc); }
     let i = pickIndex(opts.map((o) => optText(o) || o.getAttribute('aria-label') || ''), value);
+    // Lists that search as you type answer from the internet: give the results a moment to arrive
+    for (let t = 0; i < 0 && el.tagName === 'INPUT' && typed && t < 8; t++) {
+      await sleep(350);
+      opts = visibleOptions(doc);
+      i = pickIndex(opts.map((o) => optText(o) || o.getAttribute('aria-label') || ''), value);
+    }
     if (i < 0 && el.tagName === 'INPUT') {
       // The site's wording differs from the saved answer: clear the search and look at the whole list
       setVal(el, '');
@@ -662,6 +729,27 @@
       await sleep(350);
       return 'filled';
     }
+    // A school that isn't in the list: pick the list's own "Other" (only when no choice even mentions the school, so three campuses of it are left for you)
+    if (how.otherOk && el.tagName === 'INPUT' && typeof first(value) === 'string') {
+      const words = String(first(value)).toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3 && !/^(university|college|institute|technology|school|state|the|and)$/.test(w));
+      const need = Math.min(2, words.length);
+      const mentions = (list) => list.some((o) => { const t = (optText(o) || '').toLowerCase(); return words.filter((w) => t.includes(w)).length >= need; });
+      let listed = mentions(opts);
+      // The full name may not match the list's wording ("Rutgers University" vs "Rutgers, the State University of New Jersey"): search the school's own word too
+      if (!listed && words.length) {
+        setVal(el, words[0]);
+        for (let t = 0; t < 6 && !listed; t++) { await sleep(350); listed = mentions(visibleOptions(doc)); }
+      }
+      if (words.length && !listed) {
+        setVal(el, 'Other');
+        for (let t = 0; t < 8; t++) {
+          await sleep(350);
+          const o2 = visibleOptions(doc);
+          const k = o2.findIndex((o) => /^other\b/i.test((optText(o) || '').trim()));
+          if (k >= 0) { o2[k].scrollIntoView?.({ block: 'nearest' }); clickLikeUser(o2[k]); await sleep(350); return 'filled'; }
+        }
+      }
+    }
     if (el.tagName === 'INPUT') setVal(el, '');
     key(el, 'Escape', 27);
     await sleep(150);
@@ -673,7 +761,7 @@
   async function fillSearchSelect(el, value) {
     const doc = el.ownerDocument;
     const before = new Set([...doc.querySelectorAll(OPT_SEL)].filter(visible));
-    const fresh = () => [...doc.querySelectorAll(OPT_SEL)].filter((o) => visible(o) && !o.closest('#ja-autofill-host') && (o.getAttribute('role') === 'option' || !before.has(o)) && optText(o).length < 300);
+    const fresh = () => [...doc.querySelectorAll(OPT_SEL)].filter((o) => visible(o) && !o.closest('#ja-autofill-host') && (o.getAttribute('role') === 'option' || o.matches(RS_OPT) || !before.has(o)) && optText(o).length < 300);
     const values = (Array.isArray(value) ? value : [value]).filter(Boolean);
     // What to type: each answer and the other ways of writing it (full names first)
     const tries = [];
@@ -840,8 +928,8 @@
     const missing = [];
     const seenRadio = new Set();
     const els = [...doc.querySelectorAll('input,textarea,select,button[aria-haspopup="listbox"],div[role="combobox"],span[role="combobox"]')].filter((el) => {
-      if (el.type === 'hidden' || el.type === 'submit' || el.type === 'button' || el.type === 'file') return false;
-      if (el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') !== 'listbox') return false;
+      if (el.tagName === 'BUTTON') { if (el.getAttribute('aria-haspopup') !== 'listbox') return false; }
+      else if (el.type === 'hidden' || el.type === 'submit' || el.type === 'button' || el.type === 'file') return false;
       if (isHelper(el)) return false;
       return visible(el) && !isTrap(el);
     });
@@ -968,7 +1056,9 @@
     const ctrls = [...doc.querySelectorAll('input,textarea,select,button[aria-haspopup="listbox"],div[role="combobox"],span[role="combobox"]')].filter((el) => {
       if (el.type === 'file' && resumeIns.includes(el) && el !== resumeShown) return false;
       if (el.type === 'file' && /force|parse|autofill|quick/i.test(el.id + ' ' + (el.name || ''))) return false;
-      if (['hidden', 'submit', 'button', 'checkbox', 'image', 'reset', 'password'].includes(el.type)) return false;
+      // Workday's dropdowns are <button aria-haspopup="listbox">: their type is "button", but they are questions
+      const listBtn = el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox';
+      if (!listBtn && ['hidden', 'submit', 'button', 'checkbox', 'image', 'reset', 'password'].includes(el.type)) return false;
       if (el.closest('#ja-autofill-host') || isHelper(el)) return false;
       if (el.type === 'file') return true;
       return visible(el) && !el.disabled && !isTrap(el);
@@ -1296,7 +1386,7 @@
     if (el.tagName === 'SELECT') return fillSelect(el, value, overwrite) === 'filled';
     if (el.matches(COMBO_SEL)) {
       if (comboHasValue(el) && !overwrite && !isGuess(el)) return false;
-      return (await fillCombo(el, value)) === 'filled';
+      return (await fillCombo(el, value, { otherOk: /\b(school|university|college|institution)\b/i.test(questionOf(el)) })) === 'filled';
     }
     if (el.value && el.value.trim() && !overwrite && !isGuess(el)) return false;
     setVal(el, first(value));
@@ -1823,6 +1913,7 @@
     // Yes/No answered with buttons instead of radio buttons (Ashby and others)
     for (const g of yesNoGroups(doc)) {
       if (skip(g.btns[0]) || (g.btns.some(pressed) && !overwrite)) continue;
+      if (!g.btns[0].__lfOpts) g.btns[0].__lfOpts = g.btns.map((b) => (b.innerText || b.getAttribute('aria-label') || '').trim()).filter(Boolean);
       const ans = answerFor(g.q, '', P, custom, g.btns[0]);
       if (!ans || !nonEmpty(ans.value)) continue;
       const i = pickIndex(g.btns.map((b) => ownText(b)), ans.value);
@@ -1841,6 +1932,8 @@
     for (const radios of groups.values()) {
       if (radios.some((r) => r.checked) && !overwrite) continue;
       const q = groupQuestion(radios);
+      // Let the answer see the choices, as it does for dropdowns ("Eastern / Central / Pacific")
+      if (!radios[0].__lfOpts) radios[0].__lfOpts = radios.map(optionLabel).filter(Boolean);
       const ans = answerFor(q, '', P, custom, radios[0]);
       if (!ans || !nonEmpty(ans.value)) continue;
       const i = pickIndex(radios.map(optionLabel), ans.value);
@@ -1856,6 +1949,7 @@
     for (const g of checkboxGroups(doc)) {
       if (g.cbs.some((c) => c.checked) && !overwrite) continue;
       if (GATE && !g.cbs.some((c) => GATE.has(c))) continue;
+      if (!g.cbs[0].__lfOpts) g.cbs[0].__lfOpts = g.labels.slice();
       const ans = answerFor(g.q, '', P, custom, g.cbs[0]);
       if (!ans || !nonEmpty(ans.value)) continue;
       const vals = Array.isArray(ans.value) && ans.key === 'languages' ? ans.value : [ans.value];
@@ -1869,16 +1963,32 @@
       if (hit) { filled++; mark(g.box, true); }
     }
 
+    let peeks = 0;
     for (const el of [...doc.querySelectorAll(COMBO_SEL)]) {
       if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true' || skip(el) || isHelper(el)) continue;
       if (comboHasValue(el) && !overwrite && !isGuess(el)) continue;
       const q = questionOf(el);
       if (isTrap(el, q)) continue;
-      const ans = answerFor(q, attrsOf(el), P, custom, el);
+      let ans = answerFor(q, attrsOf(el), P, custom, el);
+      if ((!ans || !nonEmpty(ans.value)) && !el.__lfOpts && peeks < 30 && !el.hasAttribute('data-ja-select') && !/^(what is |where is )?(your |current |recent |last |previous |most recent )*(location|city|address|school|university|college|employer|company)( name)?\b/i.test(q)) {
+        peeks++;
+        const o = await peekOptions(el);
+        if (o.length >= 2) { el.__lfOpts = o; ans = answerFor(q, attrsOf(el), P, custom, el); }
+      }
       if (!ans || !nonEmpty(ans.value)) continue;
       // Search-as-you-type place boxes: type the city, then pick the suggestion that is your city and state
       const v = (ans.key === 'location' || ans.key === 'city') && P.locationChoices?.length ? P.locationChoices : ans.value;
-      if ((await fillCombo(el, v)) === 'filled') { filled++; mark(el, true); }
+      if ((await fillCombo(el, v, { otherOk: ans.key === 'school' })) === 'filled') { filled++; mark(el, true); continue; }
+      // The saved answer's wording isn't in this list ("Two weeks" vs "2 weeks"): read the choices, decide again with them, try once more
+      if (!el.__lfOpts && peeks < 30 && !el.hasAttribute('data-ja-select') && !((ans.key === 'location' || ans.key === 'city') && !/based|reside|live|country/i.test(q))) {
+        peeks++;
+        const o = await peekOptions(el);
+        if (o.length >= 2) {
+          el.__lfOpts = o;
+          const a2 = answerFor(q, attrsOf(el), P, custom, el);
+          if (a2 && nonEmpty(a2.value) && JSON.stringify(a2.value) !== JSON.stringify(ans.value) && (await fillCombo(el, a2.value)) === 'filled') { filled++; mark(el, true); }
+        }
+      }
     }
     return filled;
   }
@@ -1898,6 +2008,7 @@
   }
 
   async function run(opts) {
+    deepen(document);
     if (opts && opts.only) {
       const doc = document;
       const only = opts.only;
@@ -2009,8 +2120,8 @@
   }
 
   globalThis.JAFill = { __load: globalThis.__jaLoad || 'static',
-    run, check: () => ({ required: requiredStats(document, false), checklist: checklist(document) }), fixField, nextPage, siteButtons,
+    run, check: () => { deepen(document); return { required: requiredStats(document, false), checklist: checklist(document) }; }, fixField, nextPage, siteButtons,
     buildProfile, answerFor, pickIndex, questionOf, ownText, setVal, fillCombo, comboHasValue, clickLikeUser,
-    key, mark, sleep, visible, isRequired, requiredStats, attrsOf, optText, checklist, learn, formatBullets, matchJobs, sameCompany,
+    key, mark, sleep, visible, isRequired, shadowRoots, deepen, requiredStats, attrsOf, optText, checklist, learn, formatBullets, matchJobs, sameCompany,
   };
 })();
